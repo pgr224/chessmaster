@@ -4,6 +4,7 @@
 library;
 
 import 'dart:async';
+import 'coach_search.dart' if (dart.library.js_interop) 'coach_search_web.dart';
 import 'dart:math' as math;
 import '../../domain/engine/chess_engine.dart';
 import '../../domain/engine/ai_engine.dart';
@@ -21,7 +22,13 @@ class CoachController {
   AIDifficulty _difficulty;
 
   // Evaluation cache to avoid redundant computation
-  final Map<String, int> _evalCache = {};
+  final _lossByMove = <(String, String), int>{};
+  int _generation = 0;
+
+  void resetAnalysis() {
+    _generation++;
+    _lossByMove.clear();
+  }
 
   CoachController({
     CoachSettings? settings,
@@ -50,11 +57,12 @@ class CoachController {
     required ChessEngine engineAfterMove,
   }) async {
     try {
+      final generation = _generation;
       // Get the best move from the position before the player moved
-      final topMoves = await AIEngine.getTopMoves(
+      final topMoves = await coachSearch(
         engineBeforeMove,
         _difficulty,
-        count: 3,
+        count: 256,
         timeout: const Duration(milliseconds: 350),
       );
 
@@ -66,6 +74,17 @@ class CoachController {
       final bestMoveScore = bestMove.$2;
       final playedMoveStr = playedMove.toAlgebraic();
       final bestMoveStr = bestMove.$1.toAlgebraic();
+
+      if (generation == _generation) {
+        final score = topMoves
+            .where((m) => m.$1.toAlgebraic() == playedMoveStr)
+            .firstOrNull
+            ?.$2;
+        if (score != null) {
+          _lossByMove[(engineBeforeMove.toFEN(), playedMoveStr)] =
+              bestMoveScore - score;
+        }
+      }
 
       // Check if the played move IS the best move
       if (playedMoveStr == bestMoveStr) {
@@ -512,7 +531,7 @@ class CoachController {
   /// L3 — Full Move: Exact move with rich tactical rationale ("Best Move")
   Future<HintResult?> getHint(ChessEngine engine) async {
     try {
-      final topMoves = await AIEngine.getTopMoves(
+      final topMoves = await coachSearch(
         engine,
         _difficulty,
         count: 3,
@@ -570,18 +589,12 @@ class CoachController {
         scoreDiff: scoreDiff,
       );
 
-      // ─── LEVEL 3: BEST MOVE ─────────────────────────────────────────────────
-      // Full move reveal with detailed tactical justification
-      final String level3 = _buildFullMoveHint(
+      // Concise, human-like 1-2 line expression showing the move naturally
+      final String humanHint = _buildHumanMoveHint(
         bestMove: bestMove,
         pieceName: pieceName,
-        fromSq: fromSq,
         toSq: toSq,
         pattern: pattern,
-        captureDesc: captureDesc,
-        bestScore: bestScore,
-        altMove: altMove,
-        scoreDiff: scoreDiff,
         isCritical: isCritical,
       );
 
@@ -589,7 +602,7 @@ class CoachController {
         bestMoveAlgebraic: bestMove.toAlgebraic(),
         level1: level1,
         level2: level2,
-        level3: level3,
+        level3: humanHint,
         alternativeMoveAlgebraic: altMove?.toAlgebraic(),
         pattern: pattern,
         xpCostLevel1: 5,
@@ -674,59 +687,6 @@ class CoachController {
     };
   }
 
-  String _buildFullMoveHint({
-    required Move bestMove,
-    required String pieceName,
-    required String fromSq,
-    required String toSq,
-    required TacticalPattern pattern,
-    required String? captureDesc,
-    required int bestScore,
-    required Move? altMove,
-    required int scoreDiff,
-    required bool isCritical,
-  }) {
-    final moveUci = bestMove.toAlgebraic();
-    final captureStr = captureDesc != null ? ", $captureDesc" : "";
-    final urgency = isCritical
-        ? "This is the only good move — don't delay!"
-        : "The engine rates this as the strongest continuation.";
-
-    final patternExplain = switch (pattern) {
-      TacticalPattern.checkmate => "This move delivers checkmate! ♚",
-      TacticalPattern.materialGain => "This wins material. $urgency",
-      TacticalPattern.fork =>
-        "The $pieceName lands on $toSq, forking two of their pieces simultaneously. They can only save one!",
-      TacticalPattern.pin =>
-        "The $pieceName pins their piece to their king or a higher-value piece.",
-      TacticalPattern.skewer =>
-        "A skewer — your $pieceName attacks a valuable piece that must retreat, exposing a weaker target behind it.",
-      TacticalPattern.discoveredAttack =>
-        "Moving the $pieceName from $fromSq reveals a hidden attack by a piece behind it.",
-      TacticalPattern.doubleCheck =>
-        "This delivers a double check — both the $pieceName and a second piece give check simultaneously. It cannot be blocked!",
-      TacticalPattern.pawnPromotion =>
-        "Advancing to $toSq promotes this pawn, likely gaining a queen!",
-      TacticalPattern.kingSafety =>
-        "This defensive move protects critical squares around your king.",
-      TacticalPattern.centerControl =>
-        "Occupying $toSq gives you a powerful central outpost for the $pieceName.",
-      TacticalPattern.development =>
-        "Developing the $pieceName to $toSq activates it and improves your position.",
-      _ => "Playing $moveUci improves your position and keeps the initiative.",
-    };
-
-    final altNote = altMove != null
-        ? "\n\nAlternative: ${altMove.toAlgebraic()} is also reasonable but less precise (scored ${scoreDiff > 0 ? '-$scoreDiff' : '+$scoreDiff'} cp gap)."
-        : "";
-
-    return "♟️ Play $moveUci ($fromSq → $toSq)$captureStr\n\n$patternExplain$altNote";
-  }
-
-  // ── UTILITY ─────────────────────────────────────────────────────────────
-
-  String _fileLabel(int file) => String.fromCharCode('a'.codeUnitAt(0) + file);
-
   String _describeArea(int file, int rank) {
     final isKingside = file >= 4;
     final isQueenside = file <= 3;
@@ -739,6 +699,62 @@ class CoachController {
     if (rank >= 5) return "deep enemy territory";
     return "active square";
   }
+
+  String _humanMoveAction({
+    required Move move,
+    required String pieceName,
+    required String toSq,
+  }) {
+    if (move.isCastle) {
+      return move.to.file > move.from.file
+          ? 'castle kingside'
+          : 'castle queenside';
+    }
+    if (move.promotion != null) {
+      final promoName = move.promotion!.coachName;
+      return 'push your pawn to $toSq for a $promoName';
+    }
+    if (move.capturedPiece != null) {
+      final targetName = move.capturedPiece!.type.coachName;
+      return 'take the $targetName on $toSq with your $pieceName';
+    }
+    return 'move your $pieceName to $toSq';
+  }
+
+  String _buildHumanMoveHint({
+    required Move bestMove,
+    required String pieceName,
+    required String toSq,
+    required TacticalPattern pattern,
+    required bool isCritical,
+  }) {
+    final action = _humanMoveAction(
+      move: bestMove,
+      pieceName: pieceName,
+      toSq: toSq,
+    );
+    final lead = isCritical ? 'Watch out! ' : '';
+
+    return switch (pattern) {
+      TacticalPattern.checkmate => 'Just $action — that\'s checkmate! ♚',
+      TacticalPattern.materialGain => '${lead}Try to $action to win material!',
+      TacticalPattern.fork => '${lead}I\'d $action — great fork!',
+      TacticalPattern.pin => '${lead}Try to $action to pin their piece.',
+      TacticalPattern.skewer => '${lead}Nice skewer if you $action!',
+      TacticalPattern.discoveredAttack =>
+        '${lead}Try to $action — opens a hidden attack!',
+      TacticalPattern.doubleCheck => 'Just $action for a double check!',
+      TacticalPattern.pawnPromotion => 'Push that pawn to $toSq — promotion!',
+      TacticalPattern.kingSafety => 'I\'d $action to keep your king safe.',
+      TacticalPattern.centerControl => 'Try to $action to grab the center.',
+      TacticalPattern.development => 'Bring your $pieceName to $toSq!',
+      _ => '${lead}I\'d $action — looks strongest here.',
+    };
+  }
+
+  // ── UTILITY ─────────────────────────────────────────────────────────────
+
+  String _fileLabel(int file) => String.fromCharCode('a'.codeUnitAt(0) + file);
 
   // ═══════════════════════════════════════════
   // POST-GAME ANALYSIS — Reward & Feedback Summary
@@ -802,6 +818,7 @@ class CoachController {
     String initialFEN =
         'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
   }) async {
+    final generation = _generation;
     final analysisEngine = ChessEngine.fromFEN(initialFEN);
 
     int whiteTotalCpLoss = 0;
@@ -815,6 +832,7 @@ class CoachController {
     int blackBlunders = 0;
 
     for (final move in moveHistory) {
+      if (generation != _generation) return {};
       final color = analysisEngine.currentTurn;
       final fenBefore = analysisEngine.toFEN();
       final engineBefore = ChessEngine.fromFEN(fenBefore);
@@ -823,19 +841,20 @@ class CoachController {
       bool moveApplied = false;
 
       try {
-        // Best score for side-to-move before the played move.
-        final topMoves = await AIEngine.getTopMoves(
-            engineBefore, AIDifficulty.advanced,
-            count: 1);
-        final bestScore = topMoves.isNotEmpty ? topMoves[0].$2 : 0;
-
+        final key = (fenBefore, move.toAlgebraic());
+        final cached = _lossByMove[key];
         analysisEngine.makeMove(move);
         moveApplied = true;
-
-        final fenAfter = analysisEngine.toFEN();
-        final scoreAfter =
-            -(await AIEngine.evaluatePosition(ChessEngine.fromFEN(fenAfter)));
-        cpLoss = math.max(0, bestScore - scoreAfter);
+        if (cached != null) {
+          cpLoss = cached;
+        } else {
+          final scores = await coachSearch(engineBefore, AIDifficulty.advanced,
+              count: 256, timeout: const Duration(milliseconds: 60));
+          final played = scores
+              .where((entry) => entry.$1.toAlgebraic() == key.$2)
+              .firstOrNull;
+          if (played != null) cpLoss = scores.first.$2 - played.$2;
+        }
       } catch (_) {
         // Keep analysis progressing even if a single engine probe fails.
         if (!moveApplied) {
@@ -1320,7 +1339,7 @@ class CoachController {
   }
 
   void dispose() {
-    _evalCache.clear();
+    resetAnalysis();
   }
 
   /// Deep tactical explanation for a specific move.
@@ -1336,7 +1355,7 @@ class CoachController {
       // Analyze current position deeply
       final eval = await AIEngine.evaluatePosition(engine);
       final topMoves =
-          await AIEngine.getTopMoves(engine, AIDifficulty.impossible, count: 5);
+          await coachSearch(engine, AIDifficulty.impossible, count: 5);
 
       final pattern = await detectTacticalPattern(engine, move);
       final piece = engine.pieceAt(move.from);

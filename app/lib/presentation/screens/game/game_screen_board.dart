@@ -3,7 +3,22 @@ part of 'game_screen.dart';
 extension GameScreenBoard on _GameScreenState {
   Widget _buildBoardFrame(BuildContext context, GameState state,
       {required double maxDimension}) {
-    final dimension = math.max(300.0, math.min(maxDimension, 860.0));
+    final evalWidth =
+        state.coachSettings.showEvalBar && state.hasComputerOpponent
+            ? 24.0
+            : 0.0;
+    return LayoutBuilder(builder: (context, bounds) {
+      final dimension = math.max(
+          0.0,
+          math.min(math.min(maxDimension, 860.0),
+              math.min(bounds.maxWidth - evalWidth, bounds.maxHeight)));
+      if (dimension < 16) return const SizedBox.shrink();
+      return _boardContent(context, state, dimension, evalWidth);
+    });
+  }
+
+  Widget _boardContent(BuildContext context, GameState state, double dimension,
+      double evalWidth) {
     final settings = context.watch<SettingsBloc>().state;
     final themeState = context.watch<ThemeBloc>().state;
 
@@ -24,14 +39,12 @@ extension GameScreenBoard on _GameScreenState {
             !state.isGameOver;
 
     return ConstrainedBox(
-      constraints:
-          BoxConstraints.tightFor(width: dimension + 30, height: dimension),
+      constraints: BoxConstraints.tightFor(
+          width: dimension + evalWidth, height: dimension),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          if (state.coachSettings.showEvalBar &&
-              (state.mode == GameMode.singlePlayer ||
-                  state.mode == GameMode.practice)) ...[
+          if (evalWidth > 0) ...[
             EvalBarWidget(
               evalScore: state.evalScore,
               perspective: perspective,
@@ -142,21 +155,10 @@ extension GameScreenBoard on _GameScreenState {
                   right: 0,
                   top: state.currentTurn == perspective ? null : -45,
                   bottom: state.currentTurn == perspective ? -45 : null,
-                  child: Center(
+                  child: IgnorePointer(
+                      child: Center(
                     child: _buildTurnOverlay(state, minimalMotion),
-                  ),
-                ),
-
-              // Feedback follows the mover; thinking belongs only to a computer.
-              if (state.showComputerThinking ||
-                  state.showMoveFeedback ||
-                  state.activeHint != null)
-                Positioned(
-                  left: -20,
-                  right: -20,
-                  top: state.currentTurn == perspective ? null : -130,
-                  bottom: state.currentTurn == perspective ? -130 : null,
-                  child: ReactingRobotWidget(state: state),
+                  )),
                 ),
             ],
           ),

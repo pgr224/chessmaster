@@ -17,6 +17,7 @@ import '../../../core/router/app_router.dart';
 import '../../widgets/guest_account_prompt.dart';
 import '../../../data/models/game_config.dart';
 import '../../../data/models/tutorial_model.dart';
+import '../../../data/services/elo_service.dart';
 import '../../../presentation/blocs/game/game_bloc.dart';
 import '../../../presentation/blocs/settings/settings_bloc.dart';
 import '../../../presentation/blocs/multiplayer/multiplayer_bloc.dart';
@@ -55,17 +56,14 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   late ConfettiController _confettiController;
   late AnimationController _checkAnimController;
   final AudioPlayer _audioPlayer = AudioPlayer();
-  Timer? _gameOverRevealTimer;
   Offset _chatPosition =
       const Offset(16, 450); // Initial floating chat position
   bool _isChatDragging = false;
   bool _didRefreshPostGameAuth = false;
-  bool _didStartGameOverSequence = false;
-  bool _showCheckmateIntro = false;
-  bool _showGameOverDetails = false;
   late GameState _previousGameState;
   String? _lastDisplayedChallengeId;
   bool _mpGameOverSyncPending = false;
+  int _coachBubbleReplayToken = 0;
 
   Future<void> _playSound(String fileName) async {
     try {
@@ -135,7 +133,6 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
         .read<MultiplayerBloc>()
         .add(const MpSetPresenceEvent(LobbyPresence.online, context: 'app'));
     context.read<GameBloc>().add(GameExitEvent());
-    _gameOverRevealTimer?.cancel();
     _confettiController.dispose();
     _checkAnimController.dispose();
     _audioPlayer.dispose();
@@ -253,58 +250,15 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
           if (!state.isGameOver) {
             if (previous.isGameOver) _didShowRules = false;
             _didRefreshPostGameAuth = false;
-            if (_didStartGameOverSequence ||
-                _showCheckmateIntro ||
-                _showGameOverDetails) {
-              _gameOverRevealTimer?.cancel();
-              if (mounted) {
-                setState(() {
-                  _didStartGameOverSequence = false;
-                  _showCheckmateIntro = false;
-                  _showGameOverDetails = false;
-                });
-              }
-            }
-          }
+          } else if (!_didRefreshPostGameAuth) {
+            _showMoves = false;
+            context.read<MultiplayerBloc>().add(const MpSetPresenceEvent(
+                  LobbyPresence.online,
+                  context: 'post_game',
+                ));
 
-          if (state.isGameOver) {
-            if (!_didStartGameOverSequence) {
-              _didStartGameOverSequence = true;
-              context.read<MultiplayerBloc>().add(const MpSetPresenceEvent(
-                    LobbyPresence.online,
-                    context: 'post_game',
-                  ));
-
-              if (_shouldUseCheckmateIntro(state)) {
-                if (mounted) {
-                  setState(() {
-                    _showCheckmateIntro = true;
-                    _showGameOverDetails = false;
-                  });
-                }
-
-                _gameOverRevealTimer?.cancel();
-                _gameOverRevealTimer = Timer(const Duration(seconds: 2), () {
-                  if (!mounted) return;
-                  setState(() {
-                    _showCheckmateIntro = false;
-                    _showGameOverDetails = true;
-                  });
-                });
-              } else {
-                if (mounted) {
-                  setState(() {
-                    _showCheckmateIntro = false;
-                    _showGameOverDetails = true;
-                  });
-                }
-              }
-            }
-
-            if (!_didRefreshPostGameAuth) {
-              context.read<AuthBloc>().add(AuthCheckStatusEvent());
-              _didRefreshPostGameAuth = true;
-            }
+            context.read<AuthBloc>().add(AuthCheckStatusEvent());
+            _didRefreshPostGameAuth = true;
           }
 
           final isWin = (state.result == GameResult.whiteWins &&
@@ -347,20 +301,14 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
                     ),
                     if (state.showPromotionDialog)
                       _buildPromotionOverlay(context, state),
-                    if (state.isGameOver)
-                      GameOverReveal(
-                        showFinalPosition:
-                            state.status == GameStatus.checkmate &&
-                                (state.gameReason == null ||
-                                    state.gameReason == 'checkmate'),
-                        child: _buildGameOverOverlay(context, state),
-                      ),
                     _buildConfetti(),
                     if (state.status == GameStatus.check)
                       _buildCheckAlert(state, minimalMotion),
                     if (state.pendingMove != null)
                       _buildConfirmMoveOverlay(state),
-                    if (_showMoves) _buildMoveHistoryOverlay(state),
+                    if (_showMoves)
+                      _buildMoveHistoryOverlay(state,
+                          showAccuracy: constraints.maxWidth < 1080),
                     if (state.isPuzzleRush) _buildPuzzleRushOverlay(state),
                     if (state.showMiniLesson &&
                         state.coachFeedback == null &&
@@ -374,6 +322,26 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
                     if (state.puzzleExplanation != null &&
                         state.mode == GameMode.puzzle)
                       _buildBrainExplainer(state),
+                    if (constraints.maxWidth < 1080 &&
+                        (state.showComputerThinking ||
+                            state.showMoveFeedback ||
+                            state.activeHint != null))
+                      Positioned(
+                        top: MediaQuery.paddingOf(context).top + 60,
+                        left: 16,
+                        // In two-player the black undo button sits at the right
+                        // of the opponent bar; keep the bubble clear of it.
+                        right: state.mode == GameMode.twoPlayer ? 80 : 16,
+                        child: Align(
+                          alignment: Alignment.topLeft,
+                          child: ReactingRobotWidget(
+                            state: state,
+                            showIcon: false,
+                            showBubble: true,
+                            replayToken: _coachBubbleReplayToken,
+                          ),
+                        ),
+                      ),
                     if (state.engineError != null)
                       _buildEngineErrorOverlay(context, state),
                     if (kDebugMode &&
@@ -382,6 +350,17 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
                         state.aiMoveSourceHistory.isNotEmpty)
                       _buildAIMoveSourceOverlay(state),
                     if (kDebugMode) _buildDebugFullscreenPaintMarker(),
+                    if (state.isGameOver)
+                      GameOverReveal(
+                        showFinalPosition:
+                            state.status == GameStatus.checkmate &&
+                                (state.gameReason == null ||
+                                    state.gameReason == 'checkmate'),
+                        intro: _shouldUseCheckmateIntro(state)
+                            ? _buildCheckmateIntroOverlay(state)
+                            : null,
+                        child: _buildGameOverOverlay(context, state),
+                      ),
                   ],
                 );
               },
@@ -392,7 +371,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     );
   }
 
-  Widget _buildMoveHistoryOverlay(GameState state) {
+  Widget _buildMoveHistoryOverlay(GameState state, {bool showAccuracy = true}) {
     return Positioned.fill(
       child: Stack(
         children: [
@@ -404,7 +383,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
             right: 16,
             top: 80,
             bottom: 120,
-            width: 200,
+            width: 250,
             child: Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
@@ -431,6 +410,26 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
                               color: AppTheme.skyBlue,
                               fontSize: 13,
                               fontWeight: FontWeight.w700)),
+                      if (showAccuracy &&
+                          state.moveAnalysisByIndex.isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: AppTheme.accentCyan.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '${state.accuracy.round()}%',
+                            style: GoogleFonts.fredoka(
+                              color: AppTheme.accentCyan,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
                       const Spacer(),
                       _glassAction(
                           icon: Icons.close_rounded,
@@ -443,6 +442,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
                     child: MoveHistoryWidget(
                       moves: state.moveHistory,
                       currentFen: state.currentFEN,
+                      moveAnalysisByIndex: state.moveAnalysisByIndex,
                     ),
                   ),
                 ],
@@ -769,11 +769,13 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   }
 
   Widget _buildClockPanel(BuildContext context, GameState state) {
-    final isWhite = state.playerColor == PieceColor.white;
+    final isWhite = state.playerColor != PieceColor.black;
     final whiteName = isWhite ? 'You' : (state.opponentName ?? 'White');
     final blackName = isWhite ? (state.opponentName ?? 'Black') : 'You';
 
-    final myName = isWhite ? whiteName : blackName;
+    final myName = state.mode == GameMode.twoPlayer
+        ? 'White'
+        : (isWhite ? whiteName : blackName);
     final oppName = isWhite ? blackName : whiteName;
     final myTime = (isWhite ? state.whiteTimeMs : state.blackTimeMs) / 1000;
     final oppTime = (isWhite ? state.blackTimeMs : state.whiteTimeMs) / 1000;
@@ -810,7 +812,9 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
           ),
 
           // Opponent Timer
-          _timerDisplay(oppTime, isMyTurn: !state.isPlayerTurn),
+          _timerDisplay(oppTime,
+              isMyTurn:
+                  state.currentTurn != (state.playerColor ?? PieceColor.white)),
 
           // Player Name (Middle)
           Padding(
@@ -826,7 +830,9 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
           ),
 
           // Player Timer
-          _timerDisplay(myTime, isMyTurn: state.isPlayerTurn),
+          _timerDisplay(myTime,
+              isMyTurn:
+                  state.currentTurn == (state.playerColor ?? PieceColor.white)),
 
           // Player Info
           Expanded(
@@ -891,7 +897,8 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     );
   }
 
-  Widget _buildTopBar(BuildContext context, GameState state) {
+  Widget _buildTopBar(BuildContext context, GameState state,
+      {bool inlineCoachBubble = false}) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Row(
@@ -901,33 +908,25 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
             icon: Icons.arrow_back_rounded,
             onTap: () => _showExitDialog(context),
           ),
-          const Spacer(),
-          // Undo button - show in multiplayer with conditions
-          if (state.isOnline)
-            _glassButton(
-              icon: Icons.undo_rounded,
-              onTap: state.canMpUndo
-                  ? () {
-                      context.read<GameBloc>().add(GameUndoEvent());
-                      if (state.mpUndosUsed + 1 >= 2) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text('⚠️ Undo attempts exhausted (2/2)',
-                                style: GoogleFonts.baloo2()),
-                            backgroundColor: AppTheme.accentRed,
-                          ),
-                        );
-                      }
-                    }
-                  : null,
-            )
-          else if (!state.isOnline)
-            _glassButton(
-              icon: Icons.undo_rounded,
-              onTap: state.moveHistory.isNotEmpty
-                  ? () => context.read<GameBloc>().add(GameUndoEvent())
-                  : null,
+          const SizedBox(width: 10),
+          // Blinking AI coach icon (+ inline 1-2 line bubble on wide layout)
+          Expanded(
+            child: SizedBox(
+              height: 48,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: ReactingRobotWidget(
+                  state: state,
+                  showIcon: true,
+                  showBubble: inlineCoachBubble,
+                  replayToken: _coachBubbleReplayToken,
+                  onIconTap: inlineCoachBubble
+                      ? null
+                      : () => setState(() => _coachBubbleReplayToken++),
+                ),
+              ),
             ),
+          ),
           const SizedBox(width: 8),
           // History button
           _glassButton(
@@ -1005,7 +1004,8 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
               children: [
                 _buildOpponentInfo(state),
                 _buildCapturedPieces(state, PieceColor.black),
-                if (state.isOnline) _buildClockPanel(context, state),
+                if (state.isOnline || state.clockRunning)
+                  _buildClockPanel(context, state),
                 Expanded(
                   child: Center(
                     child: _buildBoardFrame(
@@ -1372,8 +1372,9 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
           Expanded(
             child: Column(
               children: [
-                _buildTopBar(context, state),
-                if (state.isOnline) _buildClockPanel(context, state),
+                _buildTopBar(context, state, inlineCoachBubble: true),
+                if (state.isOnline || state.clockRunning)
+                  _buildClockPanel(context, state),
                 const SizedBox(height: 8),
                 Expanded(
                   child: Center(

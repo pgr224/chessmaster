@@ -1,10 +1,12 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
-import '../../../core/theme/app_theme.dart';
-import '../../../domain/engine/chess_engine.dart';
+import '../../core/theme/app_theme.dart';
+import '../../domain/engine/chess_engine.dart';
 
 class PlayerInfoWidget extends StatelessWidget {
+  final Widget? trailing;
   final String name;
   final PieceColor color;
   final bool isActive;
@@ -15,6 +17,7 @@ class PlayerInfoWidget extends StatelessWidget {
 
   const PlayerInfoWidget({
     super.key,
+    this.trailing,
     required this.name,
     required this.color,
     required this.isActive,
@@ -29,7 +32,7 @@ class PlayerInfoWidget extends StatelessWidget {
     return AnimatedContainer(
       duration: 400.ms,
       curve: Curves.easeInOut,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       decoration: BoxDecoration(
         color: isActive
             ? AppTheme.surface.withValues(alpha: 0.95)
@@ -54,8 +57,8 @@ class PlayerInfoWidget extends StatelessWidget {
         children: [
           // Avatar / piece color indicator
           Container(
-            width: 38,
-            height: 38,
+            width: 32,
+            height: 32,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               boxShadow: isActive
@@ -86,12 +89,13 @@ class PlayerInfoWidget extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 10),
-          Column(
+          Expanded(
+              child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
               SizedBox(
-                width: 150,
+                width: double.infinity,
                 child: Text(
                   name,
                   maxLines: 1,
@@ -112,7 +116,8 @@ class PlayerInfoWidget extends StatelessWidget {
                 ),
               ),
             ],
-          ),
+          )),
+          if (trailing != null) trailing!,
         ],
       ),
     );
@@ -159,4 +164,61 @@ class PlayerInfoWidget extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Rebuild at expiry even in games without a ticking clock.
+class PlayerUndoButton extends StatefulWidget {
+  const PlayerUndoButton(
+      {super.key, required this.label, this.deadline, this.onUndo});
+  final String label;
+  final DateTime? deadline;
+  final VoidCallback? onUndo;
+
+  @override
+  State<PlayerUndoButton> createState() => _PlayerUndoButtonState();
+}
+
+class _PlayerUndoButtonState extends State<PlayerUndoButton> {
+  Timer? _timer;
+  bool _expired = false;
+
+  void _schedule() {
+    _timer?.cancel();
+    final remaining = widget.deadline?.difference(DateTime.now());
+    _expired = remaining != null && remaining <= Duration.zero;
+    if (!_expired && remaining != null && widget.onUndo != null) {
+      _timer = Timer(remaining, () => setState(() => _expired = true));
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _schedule();
+  }
+
+  @override
+  void didUpdateWidget(PlayerUndoButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.deadline != oldWidget.deadline ||
+        (widget.onUndo == null) != (oldWidget.onUndo == null)) _schedule();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => TextButton.icon(
+        onPressed: _expired ? null : widget.onUndo,
+        icon: const Icon(Icons.undo_rounded, size: 18),
+        label: Text(widget.label),
+        style: TextButton.styleFrom(
+            foregroundColor: AppTheme.skyBlue,
+            disabledForegroundColor: AppTheme.textMuted,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            visualDensity: VisualDensity.compact),
+      );
 }

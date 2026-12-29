@@ -9,6 +9,7 @@ import '../../blocs/theme/theme_bloc.dart';
 import '../../blocs/auth/auth_bloc.dart';
 import '../profile/profile_screen.dart';
 import '../../../domain/engine/chess_engine.dart';
+import '../../../data/services/elo_service.dart';
 import '../../widgets/chess_piece_widget.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -237,6 +238,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 : mode == 'hard'
                                     ? 'advanced'
                                     : 'impossible';
+                        final int elo =
+                            EloService.ratingForDifficulty(settingsModeKey);
 
                         return GestureDetector(
                           onTap: () {
@@ -278,7 +281,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     const SizedBox(width: 8),
                                     Expanded(
                                       child: Text(
-                                        '$name Mode ${isActive ? "• Active" : ""}',
+                                        '$name Mode ($elo) ${isActive ? "• Active" : ""}',
                                         style: GoogleFonts.fredoka(
                                           color: isActive
                                               ? AppTheme.goldPrimary

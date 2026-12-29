@@ -10,14 +10,6 @@ extension _GameScreenOverlays on _GameScreenState {
       return _buildLearningCompletionOverlay(context, state);
     }
 
-    if (_showCheckmateIntro && !_showGameOverDetails) {
-      return _buildCheckmateIntroOverlay(state);
-    }
-
-    if (!_showGameOverDetails) {
-      return const SizedBox.shrink();
-    }
-
     final rematch = context.select((MultiplayerBloc bloc) => (
           requested: bloc.state.rematchRequested,
           received: bloc.state.rematchReceived,
@@ -292,7 +284,7 @@ extension _GameScreenOverlays on _GameScreenState {
         ignoring: true,
         child: Center(
           child: Container(
-            constraints: const BoxConstraints(maxWidth: 520),
+            constraints: const BoxConstraints(maxWidth: 340),
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
             decoration: BoxDecoration(
               color: AppTheme.midnight.withValues(alpha: 0.9),
@@ -320,7 +312,7 @@ extension _GameScreenOverlays on _GameScreenState {
                     color: didPlayerWin
                         ? AppTheme.goldPrimary
                         : AppTheme.accentRed,
-                    fontSize: 30,
+                    fontSize: 23,
                     fontWeight: FontWeight.w900,
                     letterSpacing: 1.6,
                   ),

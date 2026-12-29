@@ -6,10 +6,12 @@ class GameOverReveal extends StatefulWidget {
   const GameOverReveal({
     super.key,
     required this.showFinalPosition,
+    this.intro,
     required this.child,
   });
 
   final bool showFinalPosition;
+  final Widget? intro;
   final Widget child;
 
   @override
@@ -19,6 +21,7 @@ class GameOverReveal extends StatefulWidget {
 class _GameOverRevealState extends State<GameOverReveal> {
   Timer? _timer;
   bool _ready = false;
+  bool _showIntro = false;
   int _generation = 0;
 
   @override
@@ -36,9 +39,16 @@ class _GameOverRevealState extends State<GameOverReveal> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || generation != _generation) return;
       _timer = Timer(const Duration(milliseconds: 1200), () {
-        if (mounted && generation == _generation) {
+        if (!mounted || generation != _generation) return;
+        if (widget.intro == null) {
           setState(() => _ready = true);
+          return;
         }
+        setState(() => _showIntro = true);
+        _timer = Timer(const Duration(milliseconds: 800), () {
+          if (mounted && generation == _generation)
+            setState(() => _ready = true);
+        });
       });
     });
   }
@@ -48,7 +58,7 @@ class _GameOverRevealState extends State<GameOverReveal> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.showFinalPosition != widget.showFinalPosition) {
       _timer?.cancel();
-      _ready = false;
+      _ready = _showIntro = false;
       _startReveal();
     }
   }
@@ -60,6 +70,11 @@ class _GameOverRevealState extends State<GameOverReveal> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      _ready ? widget.child : const SizedBox.shrink();
+  Widget build(BuildContext context) => Stack(fit: StackFit.expand, children: [
+        const ModalBarrier(dismissible: false, color: Colors.transparent),
+        if (_ready)
+          widget.child
+        else if (_showIntro && widget.intro != null)
+          widget.intro!,
+      ]);
 }

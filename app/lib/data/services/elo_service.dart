@@ -111,6 +111,17 @@ class EloService {
     return 0xFF808080; // Gray
   }
 
+  /// Canonical ELO for an AI difficulty key. Shared by rating updates and by
+  /// the difficulty labels shown in setup, settings and the in-game bar.
+  static int ratingForDifficulty(String difficulty) => switch (difficulty) {
+        'basic' => 800,
+        'intermediate' => 1200,
+        'advanced' => 1600,
+        'impossible' => 2200,
+        'aiMode' => 2600,
+        _ => 1200,
+      };
+
   /// Calculate ELO change against AI based on difficulty.
   static (int, int) calculateVsAI({
     required int playerRating,
@@ -118,14 +129,7 @@ class EloService {
     required double score,
     int playerGames = 0,
   }) {
-    final aiRating = switch (difficulty) {
-      'basic' => 800,
-      'intermediate' => 1200,
-      'advanced' => 1600,
-      'impossible' => 2200,
-      'aiMode' => 2600,
-      _ => 1200,
-    };
+    final aiRating = ratingForDifficulty(difficulty);
 
     return calculateNewRatings(
       player1Rating: playerRating,

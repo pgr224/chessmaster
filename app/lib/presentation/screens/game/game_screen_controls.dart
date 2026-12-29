@@ -50,19 +50,20 @@ extension GameScreenControls on _GameScreenState {
           if (isPracticeOrSingle || isPuzzle)
             _actionBtn(
               icon: Icons.lightbulb_rounded,
-              label: isPuzzle
-                  ? 'Hint (10XP)'
-                  : state.mode == GameMode.practice
-                      ? 'Hint ∞'
-                      : 'Hint',
+              label: state.activeHint?.canUpgrade == true
+                  ? 'Hint + (${state.activeHint!.nextLevelXpCost}XP)'
+                  : isPuzzle
+                      ? 'Hint (10XP)'
+                      : state.mode == GameMode.practice
+                          ? 'Hint ∞'
+                          : 'Hint',
               color: AppTheme.goldPrimary,
               onTap: !state.isGameOver &&
                       (state.isPlayerTurn ||
                           state.mode == GameMode.practice ||
                           state.mode == GameMode.twoPlayer) &&
                       !state.isAIThinking
-                  ? () =>
-                      context.read<GameBloc>().add(const GameRequestHintEvent())
+                  ? () => _requestHint(context, state)
                   : null,
             ),
 
@@ -84,19 +85,6 @@ extension GameScreenControls on _GameScreenState {
                       fen: state.currentFEN,
                     ));
               },
-            ),
-          // Undo
-          if (isPracticeOrSingle || isMultiplayer)
-            _actionBtn(
-              icon: Icons.undo_rounded,
-              label: state.mode == GameMode.practice ? 'Undo ∞' : 'Undo',
-              color: AppTheme.skyBlue,
-              onTap: (isPracticeOrSingle &&
-                          state.moveHistory.isNotEmpty &&
-                          !state.isGameOver) ||
-                      state.canMpUndo
-                  ? () => context.read<GameBloc>().add(GameUndoEvent())
-                  : null,
             ),
           // Resign (not for puzzles)
           if (!isPuzzle)
@@ -123,11 +111,41 @@ extension GameScreenControls on _GameScreenState {
     );
   }
 
+  Future<void> _requestHint(BuildContext context, GameState state) async {
+    final bloc = context.read<GameBloc>();
+    final hint = state.activeHint;
+    if (hint != null) {
+      if (!hint.canUpgrade) {
+        setState(() => _coachBubbleReplayToken++);
+        return;
+      }
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text(
+              hint.currentLevel == 1 ? 'Reveal the piece?' : 'Show the move?'),
+          content: Text(hint.currentHintText),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(dialog, false),
+                child: const Text('Cancel')),
+            FilledButton(
+                onPressed: () => Navigator.pop(dialog, true),
+                child: Text('Spend ${hint.nextLevelXpCost} XP')),
+          ],
+        ),
+      );
+      if (!context.mounted || accepted != true || bloc.state.activeHint != hint)
+        return;
+    }
+    bloc.add(const GameRequestHintEvent());
+  }
+
   Widget _buildMoveHistoryCard(GameState state) {
     if (state.moveHistory.isEmpty) return const SizedBox.shrink();
 
     return Container(
-      height: 220,
+      height: 300,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         gradient: AppTheme.cardGradient,
@@ -137,18 +155,44 @@ extension GameScreenControls on _GameScreenState {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'Recent Moves',
-            style: GoogleFonts.fredoka(
-                color: AppTheme.skyBlue,
-                fontSize: 18,
-                fontWeight: FontWeight.w700),
+          Row(
+            children: [
+              Text(
+                'Recent Moves',
+                style: GoogleFonts.fredoka(
+                    color: AppTheme.skyBlue,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700),
+              ),
+              const Spacer(),
+              if (state.moveAnalysisByIndex.isNotEmpty)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: AppTheme.accentCyan.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: AppTheme.accentCyan.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Text(
+                    'Accuracy ${state.accuracy.round()}%',
+                    style: GoogleFonts.fredoka(
+                      color: AppTheme.accentCyan,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+            ],
           ),
           const SizedBox(height: 10),
           Expanded(
             child: MoveHistoryWidget(
               moves: state.moveHistory,
               currentFen: state.currentFEN,
+              moveAnalysisByIndex: state.moveAnalysisByIndex,
             ),
           ),
         ],

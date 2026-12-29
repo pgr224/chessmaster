@@ -285,21 +285,79 @@ void main() {
     expect(bloc.state.isAIThinking, true);
     expect(engine.selected, AIDifficulty.advanced);
   });
-  test('a stalled coach cannot block the next practice AI turn', () async {
+  test(
+      'a late coach result follows the original move without delaying the reply',
+      () async {
+    final feedback = Completer<CoachFeedback>();
     when(() => coach.evaluateMove(
             engineBeforeMove: any(named: 'engineBeforeMove'),
             playedMove: any(named: 'playedMove'),
             engineAfterMove: any(named: 'engineAfterMove')))
-        .thenAnswer((_) => Completer<CoachFeedback>().future);
+        .thenAnswer((_) => feedback.future);
     await start(mode: GameMode.practice);
     bloc.add(const GameUpdateCoachSettingsEvent(
         CoachSettings(enableRealTimeCoaching: true)));
     await Future<void>.delayed(const Duration(milliseconds: 10));
-    await humanMove();
+    await humanMove().timeout(const Duration(milliseconds: 1500));
     expect(engine.selected, AIDifficulty.advanced);
     expect(engine.level, 67);
     expect(bloc.state.isAIThinking, true);
+    final reply = bloc.stream.firstWhere((s) => s.moveHistory.length == 2);
+    engine.requests.first.complete('e7e5');
+    await reply;
+    final analyzed =
+        bloc.stream.firstWhere((s) => s.moveAnalysisByIndex.isNotEmpty);
+    feedback.complete(CoachFeedback(
+        classification: MoveClassification.mistake,
+        message: 'Test',
+        centipawnLoss: 230,
+        timestamp: DateTime.now()));
+    final result = await analyzed.timeout(const Duration(seconds: 2));
+    expect(result.moveAnalysisByIndex.keys, [0]);
+    expect(result.coachFeedback, isNull);
+    expect(result.accuracy, 77);
+    expect(result.mistakes, 1);
+    final undone = bloc.stream.firstWhere((s) => s.moveHistory.isEmpty);
+    bloc.add(GameUndoEvent());
+    final reset = await undone.timeout(const Duration(seconds: 2));
+    expect(reset.moveAnalysisByIndex, isEmpty);
+    expect(reset.gameCoachHistory, isEmpty);
+    expect(reset.accuracy, 100);
+    expect(reset.mistakes, 0);
   });
+
+  test('checkmate is saved and a rematch ignores the old review', () async {
+    final review = Completer<Map<String, dynamic>>();
+    final reviewing = Completer<void>();
+    when(() => games.completeGame(any())).thenAnswer((_) async {});
+    when(() => coach.analyzeFullGame(
+        moveHistory: any(named: 'moveHistory'),
+        initialFEN: any(named: 'initialFEN'))).thenAnswer((_) {
+      reviewing.complete();
+      return review.future;
+    });
+    await start(mode: GameMode.twoPlayer);
+    for (final uci in ['f2f3', 'e7e5', 'g2g4', 'd8h4']) {
+      final move = Move.fromAlgebraic(uci);
+      final count = bloc.state.moveHistory.length;
+      final played =
+          bloc.stream.firstWhere((s) => s.moveHistory.length > count);
+      bloc.add(GameMakeMoveEvent(move.from, move.to));
+      await played.timeout(const Duration(seconds: 2));
+    }
+    await reviewing.future.timeout(const Duration(seconds: 2));
+    expect(bloc.state.status, GameStatus.checkmate);
+    expect(bloc.state.canUndo, false);
+    verify(() => games.completeGame(any())).called(1);
+    await start();
+    review.complete({'whiteAccuracy': 12, 'whiteBlunders': 4});
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(bloc.state.isGameOver, false);
+    expect(bloc.state.accuracy, 100);
+    expect(bloc.state.blunders, 0);
+    await humanMove();
+  });
+
   test(
       'a late autosave from the previous game cannot invalidate a new AI reply',
       () async {

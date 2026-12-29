@@ -218,6 +218,17 @@ class CoachFeedback {
   bool get isNegative =>
       classification == MoveClassification.mistake ||
       classification == MoveClassification.blunder;
+
+  /// Per-move accuracy percentage derived from centipawn loss (0-100).
+  double get accuracyPercent =>
+      (100.0 - (centipawnLoss / 10.0)).clamp(0.0, 100.0);
+
+  /// Whether a stronger alternative move should be surfaced.
+  bool get hasBetterMove =>
+      bestMoveAlgebraic != null &&
+      bestMoveAlgebraic!.isNotEmpty &&
+      classification != MoveClassification.best &&
+      classification != MoveClassification.brilliant;
 }
 
 // ═══════════════════════════════════════════

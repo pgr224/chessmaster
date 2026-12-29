@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
-import '../../../core/theme/app_theme.dart';
-import '../../../core/utils/extensions.dart';
-import '../../../domain/engine/chess_engine.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/utils/extensions.dart';
+import '../../domain/engine/chess_engine.dart';
 import 'chess_piece_widget.dart';
 
 class PromotionDialog extends StatelessWidget {

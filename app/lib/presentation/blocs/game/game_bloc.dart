@@ -297,6 +297,7 @@ class GameState extends Equatable {
   final HintResult? activeHint;
   final CoachSettings coachSettings;
   final List<CoachFeedback> gameCoachHistory;
+  final Map<int, CoachFeedback> moveAnalysisByIndex;
   final double masteryRating;
   final String? masteryRecommendation;
 
@@ -403,6 +404,7 @@ class GameState extends Equatable {
     this.activeHint,
     this.coachSettings = const CoachSettings(),
     this.gameCoachHistory = const [],
+    this.moveAnalysisByIndex = const {},
     this.masteryRating = 1000.0,
     this.masteryRecommendation,
     this.puzzleStreak = 0,
@@ -458,15 +460,25 @@ class GameState extends Equatable {
           ? PieceColor.black
           : PieceColor.white);
 
-  /// Whether the player can still undo in multiplayer (under 5s and <2 undos used)
+  /// Whether the player can still undo in multiplayer (under 10s and <2 undos used)
   bool get canMpUndo {
-    if (!isOnline) return false;
+    if (!isOnline || isGameOver) return false;
     if (mpUndosUsed >= 2) return false;
     if (lastMoveTimestamp == null) return false;
     // You can only undo if you were the last one to move (meaning it's now the opponent's turn)
     if (isPlayerTurn) return false;
     final elapsed = DateTime.now().difference(lastMoveTimestamp!);
-    return elapsed.inSeconds < 5;
+    return elapsed.inSeconds < 10;
+  }
+
+  bool get canUndo {
+    if (isGameOver || moveHistory.isEmpty) return false;
+    if (isOnline) return canMpUndo;
+    if (mode == GameMode.twoPlayer) {
+      return lastMoveTimestamp != null &&
+          DateTime.now().difference(lastMoveTimestamp!).inSeconds < 10;
+    }
+    return hasComputerOpponent && !(moveHistory.length == 1 && isPlayerTurn);
   }
 
   GameState copyWith({
@@ -532,6 +544,7 @@ class GameState extends Equatable {
     HintResult? activeHint,
     CoachSettings? coachSettings,
     List<CoachFeedback>? gameCoachHistory,
+    Map<int, CoachFeedback>? moveAnalysisByIndex,
     double? masteryRating,
     String? masteryRecommendation,
     int? puzzleStreak,
@@ -572,6 +585,59 @@ class GameState extends Equatable {
     bool? isTournamentGame,
     String? tournamentId,
   }) {
+    // Background results may arrive out of order. Use the same ordered set
+    // for the sidebar, aggregate stats and undo.
+    if (moveAnalysisByIndex != null &&
+        !identical(moveAnalysisByIndex, this.moveAnalysisByIndex)) {
+      final keys = moveAnalysisByIndex.keys.toList()..sort();
+      final history = [for (final key in keys) moveAnalysisByIndex[key]!];
+      gameCoachHistory = history;
+      // Aggregate the focus player's own moves only so the in-game stat
+      // matches the post-game analysis: White in two-player, otherwise the
+      // local color. A null color (e.g. online spectator) keeps everything.
+      final focusColor = (mode ?? this.mode) == GameMode.twoPlayer
+          ? PieceColor.white
+          : (playerColor ?? this.playerColor);
+      final moves = moveHistory ?? this.moveHistory;
+      final turn = currentTurn ?? this.currentTurn;
+      bool isFocusMove(int index) {
+        if (focusColor == null) return true;
+        if (index < 0 || index >= moves.length) return true;
+        // Movers alternate, so move i was played by the side to move now
+        // when an even number of moves (including i) remain in the game.
+        final mover = (moves.length - index).isEven
+            ? turn
+            : (turn == PieceColor.white ? PieceColor.black : PieceColor.white);
+        return mover == focusColor;
+      }
+
+      final scored = [
+        for (final key in keys)
+          if (isFocusMove(key)) moveAnalysisByIndex[key]!
+      ];
+      accuracy = scored.isEmpty
+          ? 100.0
+          : scored.fold<double>(0, (total, f) => total + f.accuracyPercent) /
+              scored.length;
+      mistakes = scored
+          .where((f) => f.classification == MoveClassification.mistake)
+          .length;
+      blunders = scored
+          .where((f) => f.classification == MoveClassification.blunder)
+          .length;
+      bestMoves = scored
+          .where((f) =>
+              f.classification == MoveClassification.best ||
+              f.classification == MoveClassification.brilliant)
+          .length;
+    }
+    if (moveHistory != null && moveHistory.length < this.moveHistory.length) {
+      hintedIndices =
+          this.hintedIndices.where((i) => i < moveHistory.length).toSet();
+      clearCoachFeedback =
+          clearCoachMove = clearActiveHint = clearHint = clearPreMove = true;
+      showMiniLesson = false;
+    }
     return GameState(
       board: board ?? this.board,
       currentTurn: currentTurn ?? this.currentTurn,
@@ -643,6 +709,7 @@ class GameState extends Equatable {
       activeHint: clearActiveHint ? null : (activeHint ?? this.activeHint),
       coachSettings: coachSettings ?? this.coachSettings,
       gameCoachHistory: gameCoachHistory ?? this.gameCoachHistory,
+      moveAnalysisByIndex: moveAnalysisByIndex ?? this.moveAnalysisByIndex,
       masteryRating: masteryRating ?? this.masteryRating,
       masteryRecommendation: clearExplanation
           ? null
@@ -724,6 +791,7 @@ class GameState extends Equatable {
         activeHint,
         coachSettings,
         gameCoachHistory,
+        moveAnalysisByIndex,
         puzzleStreak,
         puzzleRushStrikes,
         puzzleRushTime,
@@ -768,6 +836,14 @@ class GameBloc extends Bloc<GameEvent, GameState> {
   int? _difficultyLevel;
   Map<String, dynamic>? _pendingServerSnapshot;
   int _aiRequestEpoch = 0;
+  // A reply advances the AI epoch, but analysis still belongs to the same game.
+  int _analysisEpoch = 0;
+
+  void _resetAnalysis() {
+    _analysisEpoch++;
+    _coachController.resetAnalysis();
+  }
+
   bool _hintLoading = false;
   bool _guestGame = false;
   String? _playerUsername;
@@ -818,8 +894,8 @@ class GameBloc extends Bloc<GameEvent, GameState> {
     on<GameUpdateEvalEvent>(_onUpdateEval);
     on<GameDismissCoachFeedbackEvent>(
         (e, emit) => emit(state.copyWith(clearCoachFeedback: true)));
-    on<GameDismissHintEvent>(
-        (e, emit) => emit(state.copyWith(clearActiveHint: true)));
+    on<GameDismissHintEvent>((e, emit) =>
+        emit(state.copyWith(clearActiveHint: true, clearHint: true)));
     on<GameUpdateCoachSettingsEvent>((e, emit) {
       _coachController.updateSettings(e.coachSettings);
       emit(state.copyWith(coachSettings: e.coachSettings));
@@ -848,8 +924,13 @@ class GameBloc extends Bloc<GameEvent, GameState> {
       add(const GameFinalizePostGameAnalysisEvent());
     });
     on<GameFinalizePostGameAnalysisEvent>((event, emit) async {
+      final epoch = _analysisEpoch;
       await _settleLocalResult(emit);
-      await _finalizeGameAnalysis(emit);
+      if (epoch == _analysisEpoch &&
+          !emit.isDone &&
+          state.coachSettings.enablePostGameAnalysis) {
+        await _finalizeGameAnalysis(emit);
+      }
     });
     on<GameServerSyncEvent>((event, emit) async {
       if (!state.isOnline) {
@@ -872,6 +953,7 @@ class GameBloc extends Bloc<GameEvent, GameState> {
       _engine = engine;
       final oldLast = state.moveHistory.lastOrNull;
       final isUndo = engine.moveHistory.length < state.moveHistory.length;
+      if (isUndo) _analysisEpoch++;
       final me = MultiplayerService().userId;
       final penalties = data['penalties'] as Map? ?? const {};
       final undos = data['undoCounts'] as Map? ?? const {};
@@ -895,6 +977,10 @@ class GameBloc extends Bloc<GameEvent, GameState> {
           clearCoachFeedback: engine.moveHistory.length != previousMoveCount,
           clearCoachMessage: engine.moveHistory.length != previousMoveCount,
           clearActiveHint: engine.moveHistory.length != previousMoveCount,
+          moveAnalysisByIndex: isUndo
+              ? (Map<int, CoachFeedback>.from(state.moveAnalysisByIndex)
+                ..removeWhere((k, _) => k >= engine.moveHistory.length))
+              : state.moveAnalysisByIndex,
           mpUndosUsed: (undos[me] as num?)?.toInt() ?? 0,
           xpGained: (penalties[me] as num?)?.toInt() ?? 0,
           lastMoveTimestamp: data['lastMover'] == me
@@ -986,6 +1072,7 @@ class GameBloc extends Bloc<GameEvent, GameState> {
   }
 
   Future<void> _onStart(GameStartEvent event, Emitter<GameState> emit) async {
+    _resetAnalysis();
     // Invalidate any pending AI response from a previous game lifecycle.
     final lifecycle = ++_aiRequestEpoch;
     _engineController.cancelEngine();
@@ -1202,6 +1289,7 @@ class GameBloc extends Bloc<GameEvent, GameState> {
   }
 
   Future<void> _onResume(GameResumeEvent event, Emitter<GameState> emit) async {
+    _resetAnalysis();
     final lifecycle = ++_aiRequestEpoch;
     _engineController.cancelEngine();
     _stopClock();
@@ -1286,6 +1374,7 @@ class GameBloc extends Bloc<GameEvent, GameState> {
   }
 
   void _onExit(GameExitEvent event, Emitter<GameState> emit) {
+    _resetAnalysis();
     _aiRequestEpoch++;
     _engineController.cancelEngine();
     _stopClock();
@@ -1684,53 +1773,6 @@ class GameBloc extends Bloc<GameEvent, GameState> {
       shouldAnalyze = false;
     }
 
-    final analyzedPosition = state.currentFEN;
-    final (adaptiveMoveAccuracy, adaptiveCentipawnLoss) = shouldAnalyze
-        ? await _analyzeCompletedMove(move, fenBeforeMove, emit)
-        : (null, null);
-
-    if (emit.isDone || state.currentFEN != analyzedPosition) return;
-
-    // DYNAMIC PERSONALITY ADAPTATION (ONLY FOR DYNAMIC AI MODE)
-    final isDynamicAI = state.aiDifficulty == AIDifficulty.aiMode;
-    if (shouldAnalyze && isDynamicAI) {
-      try {
-        final masteryService = MasteryService();
-        final previousPersonality = state.activePersonality;
-        final profile = await masteryService
-            .recordPlayerMove(
-              move: appliedMove,
-              engineAfterMove: _engine,
-              playerColor: state.playerColor ?? justMovedColor,
-              moveNumber: state.moveHistory.length,
-              moveAccuracy: adaptiveMoveAccuracy ?? state.accuracy,
-              centipawnLoss: adaptiveCentipawnLoss,
-            )
-            .timeout(const Duration(seconds: 2));
-        if (emit.isDone || state.currentFEN != analyzedPosition) return;
-
-        final personalityChanged =
-            previousPersonality != profile.counterPersonality;
-        final showPeriodicShift = !state.coachSettings.enableRealTimeCoaching &&
-            (masteryService.sessionMoveCount <= 2 ||
-                masteryService.sessionMoveCount % 4 == 0);
-
-        if (personalityChanged || showPeriodicShift) {
-          emit(state.copyWith(
-            activePersonality: profile.counterPersonality,
-            aiMessage: profile.adaptationMessage,
-          ));
-        } else if (state.activePersonality != profile.counterPersonality) {
-          emit(state.copyWith(activePersonality: profile.counterPersonality));
-        }
-      } catch (e) {
-        debugPrint('[Dynamic Personality Adaptation Error] $e');
-      }
-    }
-
-    // Note: We avoid Future.delayed here as it can cause late emits after bloc closure.
-    // UI should handle the ephemeral display of coach messages.
-
     // Tutorial Progress — show success, then advance to next step
     if (state.mode == GameMode.tutorial && state.tutorial != null) {
       final currentStep = state.tutorial!.steps[state.tutorialStep];
@@ -1895,33 +1937,6 @@ class GameBloc extends Bloc<GameEvent, GameState> {
         final isLearningCompletion =
             state.mode == GameMode.tutorial || state.mode == GameMode.puzzle;
 
-        // Trigger final accuracy analysis only for competitive gameplay.
-        if (!isLearningCompletion) {
-          await _finalizeGameAnalysis(emit);
-        }
-
-        // Scale Practice Difficulty
-        if (state.mode == GameMode.practice) {
-          final user = await _authRepository.getCurrentUser();
-          if (user != null) {
-            double currentD = user.stats.practiceDifficulty;
-            final isWin = (state.result == GameResult.whiteWins &&
-                    state.playerColor == PieceColor.white) ||
-                (state.result == GameResult.blackWins &&
-                    state.playerColor == PieceColor.black);
-
-            if (isWin) {
-              currentD += 0.5;
-            } else if (state.result != GameResult.draw &&
-                state.result != GameResult.ongoing) {
-              currentD = math.max(1.0, currentD - 0.5);
-            }
-            await _authRepository.updatePracticeDifficulty(user.id, currentD);
-          }
-        }
-
-        await _settleLocalResult(emit);
-
         final game = GameModel(
           id: _gameId ?? '',
           fen: state.currentFEN,
@@ -1938,21 +1953,39 @@ class GameBloc extends Bloc<GameEvent, GameState> {
         );
         _gameRepository.completeGame(game);
 
-        // Persist XP to user profile (if repository supports it)
-        try {
-          // Assuming user profile exists or we handle it via a different service
-          // _userRepository.addXP(xp);
-        } catch (_) {}
+        // Save the finished position and settle XP independently of review.
+        if (!isLearningCompletion)
+          add(const GameFinalizePostGameAnalysisEvent());
+        final epoch = _analysisEpoch;
+        // Scale Practice Difficulty
+        if (state.mode == GameMode.practice) {
+          final user = await _authRepository.getCurrentUser();
+          if (epoch != _analysisEpoch || emit.isDone) return;
+          if (user != null) {
+            double currentD = user.stats.practiceDifficulty;
+            final isWin = (state.result == GameResult.whiteWins &&
+                    state.playerColor == PieceColor.white) ||
+                (state.result == GameResult.blackWins &&
+                    state.playerColor == PieceColor.black);
+
+            if (isWin) {
+              currentD += 0.5;
+            } else if (state.result != GameResult.draw &&
+                state.result != GameResult.ongoing) {
+              currentD = math.max(1.0, currentD - 0.5);
+            }
+            await _authRepository.updatePracticeDifficulty(user.id, currentD);
+          }
+        }
       } else {
         add(GameSaveEvent());
       }
     }
 
-    // Move feedback and mastery already analyze the human move above. Starting
-    // a second search on the shared bridge here cancels the actual AI reply.
-
     // After everything, check if we have a pending preMove and it's now our turn
-    if (state.preMove != null && _engine.currentTurn == state.playerColor) {
+    if (!state.isGameOver &&
+        state.preMove != null &&
+        _engine.currentTurn == state.playerColor) {
       final pre = state.preMove!;
       emit(state.copyWith(clearPreMove: true)); // Clear it to avoid looping
 
@@ -1964,61 +1997,81 @@ class GameBloc extends Bloc<GameEvent, GameState> {
                 legit.promotion ?? (state.autoQueen ? PieceType.queen : null)));
       }
     }
+
+    // The reply, save and premove are already scheduled independently.
+    if (!shouldAnalyze || state.isGameOver) return;
+    final epoch = _analysisEpoch;
+    final moveNumber = state.moveHistory.length;
+    final analyzedPosition = state.currentFEN;
+    final (adaptiveMoveAccuracy, adaptiveCentipawnLoss) =
+        await _analyzeCompletedMove(appliedMove, fenBeforeMove, emit);
+
+    if (emit.isDone ||
+        epoch != _analysisEpoch ||
+        state.isGameOver ||
+        state.moveHistory.length > moveNumber + 1) return;
+
+    // DYNAMIC PERSONALITY ADAPTATION (ONLY FOR DYNAMIC AI MODE)
+    final isDynamicAI = state.aiDifficulty == AIDifficulty.aiMode;
+    if (isDynamicAI) {
+      try {
+        final masteryService = MasteryService();
+        final previousPersonality = state.activePersonality;
+        final profile = await masteryService
+            .recordPlayerMove(
+              move: appliedMove,
+              engineAfterMove: ChessEngine.fromFEN(analyzedPosition),
+              playerColor: state.playerColor ?? justMovedColor,
+              moveNumber: moveNumber,
+              moveAccuracy: adaptiveMoveAccuracy ?? state.accuracy,
+              centipawnLoss: adaptiveCentipawnLoss,
+            )
+            .timeout(const Duration(seconds: 2));
+        if (emit.isDone ||
+            epoch != _analysisEpoch ||
+            state.isGameOver ||
+            state.moveHistory.length > moveNumber + 1) return;
+
+        final personalityChanged =
+            previousPersonality != profile.counterPersonality;
+        final showPeriodicShift = !state.coachSettings.enableRealTimeCoaching &&
+            (masteryService.sessionMoveCount <= 2 ||
+                masteryService.sessionMoveCount % 4 == 0);
+
+        if (personalityChanged || showPeriodicShift) {
+          emit(state.copyWith(
+            activePersonality: profile.counterPersonality,
+            aiMessage: profile.adaptationMessage,
+          ));
+        } else if (state.activePersonality != profile.counterPersonality) {
+          emit(state.copyWith(activePersonality: profile.counterPersonality));
+        }
+      } catch (e) {
+        debugPrint('[Dynamic Personality Adaptation Error] $e');
+      }
+    }
   }
 
   Future<void> _onUndo(GameUndoEvent event, Emitter<GameState> emit) async {
+    if (!state.canUndo) return;
     if (state.isOnline) {
       if (!event.fromOpponent && state.canMpUndo)
         MultiplayerService().sendUndo();
       return;
     }
-    if (state.mode == GameMode.twoPlayer &&
-        state.lastMoveTimestamp != null &&
-        DateTime.now().difference(state.lastMoveTimestamp!).inMilliseconds >
-            5000) return;
-    // 5-Second Rule Enforcement
-    if (state.isOnline &&
-        !event.fromOpponent &&
-        state.lastMoveTimestamp != null) {
-      final elapsed = DateTime.now().difference(state.lastMoveTimestamp!);
-      if (elapsed.inSeconds >= 5) {
-        emit(state.copyWith(
-          tutorialMessage:
-              "⚠️ Thinking time passed! Cannot take back moves after 5 seconds.",
-        ));
-        return;
-      }
-    }
-
-    if (state.isOnline || state.mode == GameMode.twoPlayer) {
-      if (state.isOnline && !event.fromOpponent && state.mpUndosUsed >= 2) {
-        return;
-      }
-      if (_engine.moveHistory.isEmpty) return;
-
-      final undoneMove = _engine.moveHistory.last;
+    if (state.mode == GameMode.twoPlayer) {
+      _analysisEpoch++;
       _engine.undoMove();
       final captured = _collectCaptured();
-
-      var nextXp = state.xpGained;
-      var nextUndosUsed = state.mpUndosUsed;
-      String? undoMessage = state.tutorialMessage;
-
-      if (state.isOnline && !event.fromOpponent) {
-        final takebackPenalty = xpRules['penalties']?['takeback'] ?? -25;
-        nextXp += takebackPenalty;
-        nextUndosUsed = state.mpUndosUsed + 1;
-        undoMessage =
-            '⏪ Take back applied! (${takebackPenalty > 0 ? '+' : ''}$takebackPenalty XP)';
-      } else if (state.isOnline && event.fromOpponent) {
-        undoMessage =
-            '⏪ Opponent used take back. Your turn will resume normally.';
-      }
+      final trimmedAnalysis =
+          Map<int, CoachFeedback>.from(state.moveAnalysisByIndex)
+            ..removeWhere((k, _) => k >= _engine.moveHistory.length);
 
       emit(state.copyWith(
         board: _engine.board,
         currentTurn: _engine.currentTurn,
         moveHistory: _engine.moveHistory,
+        moveAnalysisByIndex: trimmedAnalysis,
         status: _engine.status,
         result: _engine.result,
         currentFEN: _engine.toFEN(),
@@ -2026,28 +2079,13 @@ class GameBloc extends Bloc<GameEvent, GameState> {
         capturedBlack: captured.$2,
         clearSelected: true,
         isAIThinking: false,
-        xpGained: nextXp,
-        tutorialMessage: undoMessage,
-        mpUndosUsed: nextUndosUsed,
-        lastUndoPenaltySquare: (state.isOnline && !event.fromOpponent)
-            ? undoneMove.to
-            : state.lastUndoPenaltySquare,
         lastMoveTimestamp: DateTime.now(),
       ));
       _achievementService.evaluateSpecialActions('undo');
       return;
     }
 
-    // Undo 2 moves if vs AI (Take back player's move + AI's response)
-    final isVsAI =
-        state.mode == GameMode.singlePlayer || state.mode == GameMode.practice;
-    if (!isVsAI) return;
-
-    if (_engine.moveHistory.isEmpty) return;
-    // A Black player has no own move to take back after White's opening.
-    if (_engine.moveHistory.length == 1 &&
-        _engine.currentTurn == state.playerColor) return;
-
+    _analysisEpoch++;
     final undoEpoch = ++_aiRequestEpoch;
     _engineController.cancelEngine();
     final undoCount = _engine.currentTurn == state.playerColor ? 2 : 1;
@@ -2094,10 +2132,14 @@ class GameBloc extends Bloc<GameEvent, GameState> {
     }
 
     final captured = _collectCaptured();
+    final trimmedAnalysis =
+        Map<int, CoachFeedback>.from(state.moveAnalysisByIndex)
+          ..removeWhere((k, _) => k >= _engine.moveHistory.length);
     emit(state.copyWith(
       board: _engine.board,
       currentTurn: _engine.currentTurn,
       moveHistory: _engine.moveHistory,
+      moveAnalysisByIndex: trimmedAnalysis,
       status: _engine.status,
       result: _engine.result,
       capturedWhite: captured.$1,
@@ -2186,26 +2228,18 @@ class GameBloc extends Bloc<GameEvent, GameState> {
 
   Future<(double?, int?)> _analyzeCompletedMove(
       Move move, String fenBeforeMove, Emitter<GameState> emit) async {
-    final position = state.currentFEN, gameId = _gameId;
-    final engineAfter = ChessEngine.fromFEN(position);
+    final epoch = _analysisEpoch;
+    final moveIndex = state.moveHistory.length - 1;
+    final engineAfter = ChessEngine.fromFEN(state.currentFEN);
     double? adaptiveMoveAccuracy;
     int? adaptiveCentipawnLoss;
 
-    if (state.coachSettings.enableRealTimeCoaching) {
-      int mistakes = state.mistakes;
-      int blunders = state.blunders;
-      int bestMoves = state.bestMoves;
-      int missedWins = state.missedWins;
-      double accuracy = state.accuracy;
-
+    if (state.coachSettings.enableRealTimeCoaching && !state.isGameOver) {
       try {
         // Use pre-move FEN captured before engine.makeMove()
         final engineBefore = ChessEngine.fromFEN(fenBeforeMove);
 
-        // Practice Mode: Use external engine (Stockfish/Sunfish) for deeper,
-        // more accurate best-move comparison and richer coaching messages
-        final CoachFeedback feedback;
-        feedback = await _coachController
+        final feedback = await _coachController
             .evaluateMove(
               engineBeforeMove: engineBefore,
               playedMove: move,
@@ -2213,35 +2247,26 @@ class GameBloc extends Bloc<GameEvent, GameState> {
             )
             .timeout(const Duration(seconds: 2));
 
-        if (emit.isDone || state.currentFEN != position || _gameId != gameId)
-          return (null, null);
+        if (emit.isDone ||
+            epoch != _analysisEpoch ||
+            state.isGameOver ||
+            moveIndex < 0 ||
+            moveIndex >= state.moveHistory.length ||
+            state.moveHistory[moveIndex].toAlgebraic() != move.toAlgebraic() ||
+            !state.coachSettings.enableRealTimeCoaching) return (null, null);
 
-        // Update stats based on classification
-        switch (feedback.classification) {
-          case MoveClassification.brilliant:
-          case MoveClassification.best:
-            bestMoves++;
-          case MoveClassification.good:
-            break;
-          case MoveClassification.needsImprovement:
-            break;
-          case MoveClassification.mistake:
-            mistakes++;
-          case MoveClassification.blunder:
-            blunders++;
-        }
-
-        // Update accuracy
-        final moveCountTotal = state.moveHistory.length + 1;
-        final double moveAccuracy =
-            (100.0 - (feedback.centipawnLoss / 10.0)).clamp(0.0, 100.0);
-        adaptiveMoveAccuracy = moveAccuracy;
+        adaptiveMoveAccuracy = feedback.accuracyPercent;
         adaptiveCentipawnLoss = feedback.centipawnLoss;
-        accuracy = (state.accuracy * (moveCountTotal - 1) + moveAccuracy) /
-            moveCountTotal;
-
-        // Track coach history for post-game analysis
-        final updatedHistory = [...state.gameCoachHistory, feedback];
+        final updatedAnalysisMap = {
+          ...state.moveAnalysisByIndex,
+          moveIndex: feedback
+        };
+        if (moveIndex != state.moveHistory.length - 1 ||
+            state.activeHint != null) {
+          // A later position may have its own feedback or hint.
+          emit(state.copyWith(moveAnalysisByIndex: updatedAnalysisMap));
+          return (adaptiveMoveAccuracy, adaptiveCentipawnLoss);
+        }
 
         // Highlight best move if user made a mistake
         Move? coachMove;
@@ -2249,12 +2274,6 @@ class GameBloc extends Bloc<GameEvent, GameState> {
           try {
             coachMove = Move.fromAlgebraic(feedback.bestMoveAlgebraic!);
           } catch (_) {}
-        }
-
-        // Track if this move was made with a hint
-        final newHintedIndices = Set<int>.from(state.hintedIndices);
-        if (state.activeHint != null) {
-          newHintedIndices.add(_engine.moveHistory.length - 1);
         }
 
         // Generate personality-flavored reaction if feedback has no message
@@ -2276,18 +2295,12 @@ class GameBloc extends Bloc<GameEvent, GameState> {
                 : personality.getMoveReaction(classKey));
 
         emit(state.copyWith(
-          accuracy: accuracy,
-          mistakes: mistakes,
-          blunders: blunders,
-          bestMoves: bestMoves,
-          missedWins: missedWins,
           coachFeedback: feedback,
           aiMessage: reactionMsg, // Personality-driven reaction
           showMiniLesson: (!state.isOnline) &&
               (feedback.classification == MoveClassification.blunder),
-          gameCoachHistory: updatedHistory,
+          moveAnalysisByIndex: updatedAnalysisMap,
           coachMove: coachMove,
-          hintedIndices: newHintedIndices,
           clearActiveHint: true,
         ));
 
@@ -2362,7 +2375,9 @@ class GameBloc extends Bloc<GameEvent, GameState> {
     final isLearningMode = state.mode == GameMode.practice ||
         state.mode == GameMode.tutorial ||
         state.mode == GameMode.puzzle;
-    if (!isLocalMode && state.hintsRemaining <= 0) return;
+    if (state.isGameOver ||
+        (state.activeHint == null && !isLocalMode && state.hintsRemaining <= 0))
+      return;
     // Allow hints in local modes regardless of 'player side'
     if (!isLocalMode && !state.isPlayerTurn) return;
 
@@ -2412,6 +2427,7 @@ class GameBloc extends Bloc<GameEvent, GameState> {
     // ── INITIAL HINT REQUEST (Level 1 — costs 5 XP) ────────────────────────
     if (_hintLoading) return;
     _hintLoading = true;
+    final hintEpoch = _analysisEpoch;
     final hintPosition = state.currentFEN;
     HintResult? hintResult;
     try {
@@ -2420,13 +2436,23 @@ class GameBloc extends Bloc<GameEvent, GameState> {
     } finally {
       _hintLoading = false;
     }
-    if (emit.isDone || state.currentFEN != hintPosition) return;
+    if (emit.isDone ||
+        hintEpoch != _analysisEpoch ||
+        state.isGameOver ||
+        state.currentFEN != hintPosition) return;
 
     if (hintResult != null) {
+      if (isLearningMode) hintResult = hintResult.copyWith(currentLevel: 3);
       final xpCost = isLearningMode ? 0 : hintResult.xpCostLevel1;
+      Move? hintMove;
+      try {
+        if (hintResult.currentLevel >= 3)
+          hintMove = Move.fromAlgebraic(hintResult.bestMoveAlgebraic);
+      } catch (_) {}
 
       emit(state.copyWith(
         activeHint: hintResult,
+        hintMove: hintMove,
         hintsUsed: state.hintsUsed + 1,
         xpGained: state.xpGained - xpCost,
       ));
@@ -2549,6 +2575,7 @@ class GameBloc extends Bloc<GameEvent, GameState> {
 
   @override
   Future<void> close() {
+    _resetAnalysis();
     _aiRequestEpoch++;
     _gameRepository.clearGuestGames();
     _engineController.dispose();
@@ -2995,7 +3022,7 @@ class GameBloc extends Bloc<GameEvent, GameState> {
                   ? user.stats.currentStreak
                   : 0
         });
-    if (emit.isDone) return;
+    if (emit.isDone || lifecycle != _aiRequestEpoch) return;
     final net = state.xpGained + actual;
     emit(state.copyWith(
         xpGained: net,
@@ -3019,12 +3046,14 @@ class GameBloc extends Bloc<GameEvent, GameState> {
     if (!state.isGameOver) return;
 
     try {
+      final epoch = _analysisEpoch;
       final analysis = await _coachController.analyzeFullGame(
         moveHistory: state.moveHistory,
         initialFEN: state.puzzle?.initialFEN ??
             'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
       );
 
+      if (emit.isDone || epoch != _analysisEpoch || !state.isGameOver) return;
       final isWhite = state.playerColor == PieceColor.white;
       final won = (isWhite && state.result == GameResult.whiteWins) ||
           (!isWhite && state.result == GameResult.blackWins);

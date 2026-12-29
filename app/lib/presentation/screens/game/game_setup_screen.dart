@@ -7,6 +7,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/extensions.dart';
 import '../../../core/router/app_router.dart';
 import '../../../data/models/game_config.dart';
+import '../../../data/services/elo_service.dart';
 import '../../blocs/settings/settings_bloc.dart';
 import '../../blocs/theme/theme_bloc.dart';
 import '../../../domain/engine/chess_engine.dart';
@@ -327,22 +328,23 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
 
   Widget _difficultyChip(String label, AIDifficulty difficulty) {
     final selected = _difficulty == difficulty;
+    final settingsModeKey = switch (difficulty) {
+      AIDifficulty.basic => 'basic',
+      AIDifficulty.intermediate => 'intermediate',
+      AIDifficulty.advanced => 'advanced',
+      AIDifficulty.aiMode => 'aiMode',
+      _ => 'impossible',
+    };
+    final elo = EloService.ratingForDifficulty(settingsModeKey);
     return ChoiceChip(
       selected: selected,
       onSelected: (_) {
         setState(() => _difficulty = difficulty);
-        final settingsModeKey = switch (difficulty) {
-          AIDifficulty.basic => 'basic',
-          AIDifficulty.intermediate => 'intermediate',
-          AIDifficulty.advanced => 'advanced',
-          AIDifficulty.aiMode => 'aiMode',
-          _ => 'impossible',
-        };
         context
             .read<SettingsBloc>()
             .add(SettingsAILastDifficultyEvent(settingsModeKey));
       },
-      label: Text(label, style: GoogleFonts.fredoka(fontSize: 12)),
+      label: Text('$label ($elo)', style: GoogleFonts.fredoka(fontSize: 12)),
       labelStyle:
           TextStyle(color: selected ? AppTheme.midnight : AppTheme.textPrimary),
       selectedColor: AppTheme.goldPrimary,
@@ -757,33 +759,42 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
     return AIDifficulty.impossible;
   }
 
-  Map<String, String> _difficultyInfo(AIDifficulty d) => switch (d) {
-        AIDifficulty.basic => {
-            'emoji': '🌱',
-            'name': 'Easy-Beginner',
-            'desc': 'Perfect for beginners!'
-          },
-        AIDifficulty.intermediate => {
-            'emoji': '⚔️',
-            'name': 'Medium-Intermediate',
-            'desc': 'A good challenge!'
-          },
-        AIDifficulty.advanced => {
-            'emoji': '🔥',
-            'name': 'Hard-Advanced',
-            'desc': 'Serious play!'
-          },
-        AIDifficulty.impossible => {
-            'emoji': '🤖',
-            'name': 'Impossible',
-            'desc': 'Can you beat the machine?'
-          },
-        AIDifficulty.aiMode => {
-            'emoji': '🧠',
-            'name': 'AI Mode',
-            'desc': 'Adaptive neural network AI'
-          },
-      };
+  Map<String, String> _difficultyInfo(AIDifficulty d) {
+    final elo = EloService.ratingForDifficulty(switch (d) {
+      AIDifficulty.basic => 'basic',
+      AIDifficulty.intermediate => 'intermediate',
+      AIDifficulty.advanced => 'advanced',
+      AIDifficulty.aiMode => 'aiMode',
+      AIDifficulty.impossible => 'impossible',
+    });
+    return switch (d) {
+      AIDifficulty.basic => {
+          'emoji': '🌱',
+          'name': 'Easy ($elo)',
+          'desc': 'Perfect for beginners!'
+        },
+      AIDifficulty.intermediate => {
+          'emoji': '⚔️',
+          'name': 'Medium ($elo)',
+          'desc': 'A good challenge!'
+        },
+      AIDifficulty.advanced => {
+          'emoji': '🔥',
+          'name': 'Hard ($elo)',
+          'desc': 'Serious play!'
+        },
+      AIDifficulty.impossible => {
+          'emoji': '🤖',
+          'name': 'Impossible ($elo)',
+          'desc': 'Can you beat the machine?'
+        },
+      AIDifficulty.aiMode => {
+          'emoji': '🧠',
+          'name': 'AI Mode ($elo)',
+          'desc': 'Adaptive neural network AI'
+        },
+    };
+  }
 
   String _colorEmoji(String color) => switch (color) {
         'white' => '♔',

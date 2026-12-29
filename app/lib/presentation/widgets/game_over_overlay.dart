@@ -2,11 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:confetti/confetti.dart';
-import '../../../core/theme/app_theme.dart';
-import '../../../domain/engine/chess_engine.dart';
-import '../../../data/models/puzzle_model.dart';
-import '../../../data/models/game_config.dart';
-import '../../../data/services/elo_service.dart';
+import '../../core/theme/app_theme.dart';
+import '../../domain/engine/chess_engine.dart';
+import '../../data/models/puzzle_model.dart';
+import '../../data/models/game_config.dart';
+import '../../data/services/elo_service.dart';
 import 'post_game_analysis_chart.dart';
 
 class GameOverOverlay extends StatefulWidget {
@@ -110,7 +110,7 @@ class _GameOverOverlayState extends State<GameOverOverlay> {
         (widget.result == GameResult.blackWins &&
             widget.playerColor == PieceColor.black);
     final isDraw = widget.result == GameResult.draw;
-    final isCheckmate = !isDraw && !isWin;
+    final compact = MediaQuery.sizeOf(context).width < 420;
 
     final statusColor = isWin
         ? AppTheme.goldPrimary
@@ -122,16 +122,15 @@ class _GameOverOverlayState extends State<GameOverOverlay> {
       children: [
         Container(color: Colors.black.withValues(alpha: 0.55)),
 
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 0,
+        SafeArea(
+            child: Center(
           child: Container(
             constraints: BoxConstraints(
-              maxHeight: MediaQuery.of(context).size.height * 0.82,
+              maxWidth: 420,
+              maxHeight: MediaQuery.sizeOf(context).height * 0.84,
             ),
             margin: const EdgeInsets.all(12),
-            padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
+            padding: EdgeInsets.all(compact ? 12 : 18),
             decoration: BoxDecoration(
               gradient: AppTheme.cardGradient,
               borderRadius: BorderRadius.circular(28),
@@ -154,7 +153,7 @@ class _GameOverOverlayState extends State<GameOverOverlay> {
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       Container(
-                        padding: const EdgeInsets.all(14),
+                        padding: EdgeInsets.all(compact ? 6 : 12),
                         decoration: BoxDecoration(
                           color: statusColor.withValues(alpha: 0.15),
                           shape: BoxShape.circle,
@@ -165,7 +164,7 @@ class _GameOverOverlayState extends State<GameOverOverlay> {
                               : isDraw
                                   ? '🤝'
                                   : '💔',
-                          style: const TextStyle(fontSize: 42),
+                          style: TextStyle(fontSize: compact ? 26 : 34),
                         ),
                       )
                           .animate()
@@ -175,27 +174,36 @@ class _GameOverOverlayState extends State<GameOverOverlay> {
                               curve: Curves.elasticOut)
                           .fadeIn(),
                       const SizedBox(width: 14),
-                      Column(
+                      Flexible(
+                          child: Column(
+                        mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            isWin
-                                ? 'VICTORY!'
-                                : isDraw
-                                    ? 'DRAW!'
-                                    : widget.gameReason == 'checkmate' ||
-                                            (widget.gameReason == null &&
-                                                !isWin &&
-                                                !isDraw)
-                                        ? 'CHECKMATE!'
-                                        : 'GAME OVER',
-                            style: GoogleFonts.fredoka(
-                              color: statusColor,
-                              fontSize: 28,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: 2,
-                            ),
-                          ).animate().fadeIn(delay: 200.ms).slideY(begin: 0.2),
+                          FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    isWin
+                                        ? 'VICTORY!'
+                                        : isDraw
+                                            ? 'DRAW!'
+                                            : widget.gameReason ==
+                                                        'checkmate' ||
+                                                    (widget.gameReason ==
+                                                            null &&
+                                                        !isWin &&
+                                                        !isDraw)
+                                                ? 'CHECKMATE!'
+                                                : 'GAME OVER',
+                                    style: GoogleFonts.fredoka(
+                                      color: statusColor,
+                                      fontSize: 28,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 2,
+                                    ),
+                                  ))
+                              .animate()
+                              .fadeIn(delay: 200.ms)
+                              .slideY(begin: 0.2),
                           const SizedBox(height: 2),
                           Text(
                             _resultText(),
@@ -205,12 +213,80 @@ class _GameOverOverlayState extends State<GameOverOverlay> {
                                 fontWeight: FontWeight.w600),
                           ).animate().fadeIn(delay: 350.ms),
                         ],
-                      ),
+                      )),
                     ],
                   ),
 
                   const SizedBox(height: 14),
 
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: widget.gameMode == GameMode.puzzle ? 2 : 3,
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppTheme.textPrimary,
+                            side: BorderSide(
+                                color:
+                                    AppTheme.textMuted.withValues(alpha: 0.3),
+                                width: 2),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(18)),
+                            padding: const EdgeInsets.symmetric(vertical: 13),
+                          ),
+                          onPressed: widget.onShare,
+                          icon: const Icon(Icons.share_rounded, size: 18),
+                          label: Text('Share',
+                              style: GoogleFonts.fredoka(
+                                  fontWeight: FontWeight.w600, fontSize: 14)),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: widget.gameMode == GameMode.puzzle ? 4 : 5,
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: statusColor,
+                            foregroundColor: AppTheme.midnight,
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(18)),
+                            padding: const EdgeInsets.symmetric(vertical: 13),
+                            elevation: 8,
+                          ),
+                          onPressed: widget.playAgainEnabled
+                              ? widget.onPlayAgain
+                              : null,
+                          icon: Icon(
+                              widget.gameMode == GameMode.puzzle
+                                  ? Icons.skip_next_rounded
+                                  : Icons.refresh_rounded,
+                              size: 20),
+                          label: Text(
+                              widget.playAgainLabel ??
+                                  (widget.gameMode == GameMode.puzzle
+                                      ? 'NEXT PUZZLE'
+                                      : 'REMATCH'),
+                              style: GoogleFonts.fredoka(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 16,
+                                  letterSpacing: 1)),
+                        ),
+                      ),
+                    ],
+                  ).animate().fadeIn(delay: 500.ms).slideY(begin: 0.3),
+
+                  const SizedBox(height: 8),
+
+                  TextButton.icon(
+                    onPressed: widget.onGoHome,
+                    icon: const Icon(Icons.home_rounded,
+                        color: AppTheme.textMuted, size: 18),
+                    label: Text('Back to Home',
+                        style: GoogleFonts.fredoka(
+                            color: AppTheme.textMuted,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600)),
+                  ).animate().fadeIn(delay: 650.ms),
                   // ── ELO CHANGE ──
                   if (widget.eloChange != 0)
                     Container(
@@ -237,9 +313,9 @@ class _GameOverOverlayState extends State<GameOverOverlay> {
                               .withValues(alpha: 0.3),
                         ),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.center,
+                      child: Wrap(
+                        alignment: WrapAlignment.center,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Text(
                             '${EloService.getRankEmoji(widget.currentElo)} ELO: ${widget.currentElo}',
@@ -292,8 +368,10 @@ class _GameOverOverlayState extends State<GameOverOverlay> {
                             widget.gameMode == GameMode.twoPlayer) ...[
                           _buildAccuracyBars(),
                           const SizedBox(height: 12),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceAround,
+                          Wrap(
+                            spacing: 14,
+                            runSpacing: 6,
+                            alignment: WrapAlignment.center,
                             children: [
                               _dualStatItem(
                                   'Mistakes',
@@ -310,8 +388,10 @@ class _GameOverOverlayState extends State<GameOverOverlay> {
                         ] else if (widget.gameMode == GameMode.singlePlayer ||
                             widget.gameMode == GameMode.practice) ...[
                           const SizedBox(height: 4),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                          Wrap(
+                            spacing: 14,
+                            runSpacing: 6,
+                            alignment: WrapAlignment.center,
                             children: [
                               _singleStatItem(
                                   'Accuracy',
@@ -332,8 +412,10 @@ class _GameOverOverlayState extends State<GameOverOverlay> {
                           ),
                           const SizedBox(height: 4),
                         ] else
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceAround,
+                          Wrap(
+                            spacing: 14,
+                            runSpacing: 6,
+                            alignment: WrapAlignment.center,
                             children: [
                               _dualStatItem(
                                   'Accuracy',
@@ -388,8 +470,9 @@ class _GameOverOverlayState extends State<GameOverOverlay> {
                                   color:
                                       AppTheme.skyBlue.withValues(alpha: 0.2)),
                             ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
+                            child: Wrap(
+                              alignment: WrapAlignment.center,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 Icon(
                                   _showAnalysis
@@ -472,8 +555,9 @@ class _GameOverOverlayState extends State<GameOverOverlay> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
+                          Wrap(
+                            alignment: WrapAlignment.center,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Icon(
                                 (widget.xpReward > 0 || widget.xpGained > 0)
@@ -571,74 +655,6 @@ class _GameOverOverlayState extends State<GameOverOverlay> {
                   if (widget.accountPrompt != null) widget.accountPrompt!,
 
                   // ── ACTION BUTTONS ──
-                  Row(
-                    children: [
-                      Expanded(
-                        flex: widget.gameMode == GameMode.puzzle ? 2 : 3,
-                        child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: AppTheme.textPrimary,
-                            side: BorderSide(
-                                color:
-                                    AppTheme.textMuted.withValues(alpha: 0.3),
-                                width: 2),
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(18)),
-                            padding: const EdgeInsets.symmetric(vertical: 13),
-                          ),
-                          onPressed: widget.onShare,
-                          icon: const Icon(Icons.share_rounded, size: 18),
-                          label: Text('Share',
-                              style: GoogleFonts.fredoka(
-                                  fontWeight: FontWeight.w600, fontSize: 14)),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        flex: widget.gameMode == GameMode.puzzle ? 4 : 5,
-                        child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: statusColor,
-                            foregroundColor: AppTheme.midnight,
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(18)),
-                            padding: const EdgeInsets.symmetric(vertical: 13),
-                            elevation: 8,
-                          ),
-                          onPressed: widget.playAgainEnabled
-                              ? widget.onPlayAgain
-                              : null,
-                          icon: Icon(
-                              widget.gameMode == GameMode.puzzle
-                                  ? Icons.skip_next_rounded
-                                  : Icons.refresh_rounded,
-                              size: 20),
-                          label: Text(
-                              widget.playAgainLabel ??
-                                  (widget.gameMode == GameMode.puzzle
-                                      ? 'NEXT PUZZLE'
-                                      : 'REMATCH'),
-                              style: GoogleFonts.fredoka(
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 16,
-                                  letterSpacing: 1)),
-                        ),
-                      ),
-                    ],
-                  ).animate().fadeIn(delay: 500.ms).slideY(begin: 0.3),
-
-                  const SizedBox(height: 8),
-
-                  TextButton.icon(
-                    onPressed: widget.onGoHome,
-                    icon: const Icon(Icons.home_rounded,
-                        color: AppTheme.textMuted, size: 18),
-                    label: Text('Back to Home',
-                        style: GoogleFonts.fredoka(
-                            color: AppTheme.textMuted,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600)),
-                  ).animate().fadeIn(delay: 650.ms),
                   if (widget.onCopyReport != null)
                     TextButton.icon(
                       onPressed: widget.onCopyReport,
@@ -649,7 +665,7 @@ class _GameOverOverlayState extends State<GameOverOverlay> {
               ),
             ),
           ),
-        ),
+        )),
 
         // Confetti
         if (isWin)

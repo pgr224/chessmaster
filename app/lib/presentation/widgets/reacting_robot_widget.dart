@@ -1,35 +1,34 @@
-/// ReactingRobotWidget — Unified AI Coach component
-/// Combines the animated robot avatar, thought bubble, and move reactions
-/// into a single cohesive "alive" widget that reacts to game state.
+/// ReactingRobotWidget — Compact blinking AI Coach icon with an
+/// auto-disappearing 1-2 line bubble dialogue.
+/// Designed to sit outside the chessboard container so it never overlaps
+/// or resizes the board.
 library;
 
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:chess_master/presentation/blocs/game/game_bloc.dart';
 import 'package:chess_master/core/theme/app_theme.dart';
 import 'package:chess_master/data/models/coach_model.dart';
-import 'package:chess_master/data/models/game_config.dart';
 import 'package:chess_master/domain/engine/personality_engine.dart';
 
 part 'reacting_robot_animator.dart';
 part 'reacting_robot_bubble.dart';
 
 // ═══════════════════════════════════════════════════
-// ROBOT STATE — Determines the robot's overall mood
+// ROBOT STATE — Determines the icon's mood color
 // ═══════════════════════════════════════════════════
 enum RobotMood {
-  idle, // Calm, waiting for player's move
-  thinking, // AI is calculating
-  happy, // Player made a good move / AI is confident
-  impressed, // Brilliant move from player
-  worried, // Player made a strong move against AI
-  disappointed, // Player blundered
-  hinting, // Showing a hint
-  celebrating, // Checkmate or win
+  idle,
+  thinking,
+  happy,
+  impressed,
+  worried,
+  disappointed,
+  hinting,
+  celebrating,
 }
 
 // ═══════════════════════════════════════════════════
@@ -37,7 +36,28 @@ enum RobotMood {
 // ═══════════════════════════════════════════════════
 class ReactingRobotWidget extends StatefulWidget {
   final GameState state;
-  const ReactingRobotWidget({super.key, required this.state});
+
+  /// Whether to render the compact blinking icon.
+  final bool showIcon;
+
+  /// Whether to render the auto-disappearing 1-2 line bubble.
+  final bool showBubble;
+
+  /// When incremented by a parent (e.g. tapping a separate icon), re-shows
+  /// the auto-disappearing bubble.
+  final int replayToken;
+
+  /// Optional override callback when the blinking icon is tapped.
+  final VoidCallback? onIconTap;
+
+  const ReactingRobotWidget({
+    super.key,
+    required this.state,
+    this.showIcon = true,
+    this.showBubble = true,
+    this.replayToken = 0,
+    this.onIconTap,
+  });
 
   @override
   State<ReactingRobotWidget> createState() => _ReactingRobotWidgetState();
@@ -45,99 +65,36 @@ class ReactingRobotWidget extends StatefulWidget {
 
 class _ReactingRobotWidgetState extends State<ReactingRobotWidget>
     with TickerProviderStateMixin {
-  // Message cycling for thinking state
-  int _messageIndex = 0;
-  Timer? _messageCycleTimer;
+  Timer? _bubbleHideTimer;
+  bool _bubbleVisible = false;
   String? _currentReaction;
+  String? _lastBubbleSignature;
   RobotMood _mood = RobotMood.idle;
 
-  // Animation controllers
+  // Animation controllers for the blinking icon
   late AnimationController _blinkController;
-  late AnimationController _breathController;
-  late AnimationController _handController;
   late AnimationController _pulseController;
 
-  // Personality-aware reaction messages
-  static const Map<RobotMood, List<String>> _moodReactions = {
-    RobotMood.idle: [
-      "Your move, champ! ♟️",
-      "I'm watching... 👀",
-      "Take your time! ⏳",
-      "What will you play? 🤔",
-      "Show me what you've got! 💪",
-    ],
-    RobotMood.thinking: [
-      "🤔 Hmm... let me think",
-      "⏳ Calculating possibilities...",
-      "🧠 Deep analysis mode!",
-      "♟️ This position is interesting",
-      "💭 Finding the best path...",
-      "🔍 Evaluating options...",
-      "⚙️ Processing moves...",
-      "🛡️ Planning my strategy!",
-    ],
-    RobotMood.happy: [
-      "Nice one! 👍✨",
-      "Solid move! 💎",
-      "You're getting better! 📈",
-      "Good thinking! 🎯",
-      "That's the spirit! 🌟",
-    ],
-    RobotMood.impressed: [
-      "WOW! Brilliant!! 🔥🏆",
-      "I didn't see that coming! 🤩",
-      "A MASTERFUL move! 👑✨",
-      "You're playing like a pro! 💫",
-      "Incredible vision! 🧠🔥",
-    ],
-    RobotMood.worried: [
-      "Uh oh... that's strong 😰",
-      "I need to be careful now! 🛡️",
-      "You're pressing hard! 💪😬",
-      "That puts pressure on me! 😥",
-      "I have to recalculate... 🔄",
-    ],
-    RobotMood.disappointed: [
-      "Hmm, are you sure? 🤨",
-      "I think there was better... 😕",
-      "Watch out for that! ⚠️",
-      "Oops! Check the board 👀",
-      "That might cost you! 😬",
-    ],
-    RobotMood.hinting: [
-      "Here's a little help! 💡",
-      "Let me point you right... 🎯",
-      "A hint for the wise! 🦉",
-    ],
-    RobotMood.celebrating: [
-      "Great game! 🎉🏆",
-      "What a match! 👏✨",
-      "Well played! 🎊",
-    ],
-  };
+  static const List<String> _thinkingShortLines = [
+    'Thinking...',
+    'Checking options...',
+    'Calculating...',
+  ];
 
   @override
   void initState() {
     super.initState();
     _blinkController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 150),
+      duration: const Duration(milliseconds: 140),
     );
-    _breathController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 2200),
-    )..repeat(reverse: true);
-    _handController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 800),
-    )..repeat(reverse: true);
     _pulseController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1200),
+      duration: const Duration(milliseconds: 950),
     )..repeat(reverse: true);
 
     _startBlinkLoop();
-    _updateMood();
+    _syncState(forceShowBubble: true);
   }
 
   @override
@@ -146,48 +103,111 @@ class _ReactingRobotWidgetState extends State<ReactingRobotWidget>
     final oldState = oldWidget.state;
     final newState = widget.state;
 
-    // Detect transitions and update mood + reaction
-    if (oldState.isAIThinking != newState.isAIThinking ||
-        oldState.coachFeedback != newState.coachFeedback ||
-        oldState.activeHint != newState.activeHint ||
-        oldState.aiMessage != newState.aiMessage) {
-      _updateMood();
+    final replayTriggered = widget.replayToken != oldWidget.replayToken;
+    final stateChanged =
+        oldState.showComputerThinking != newState.showComputerThinking ||
+            oldState.showMoveFeedback != newState.showMoveFeedback ||
+            oldState.coachFeedback != newState.coachFeedback ||
+            oldState.activeHint != newState.activeHint ||
+            oldState.aiMessage != newState.aiMessage ||
+            oldState.isGameOver != newState.isGameOver;
+
+    if (replayTriggered || stateChanged) {
+      _syncState(forceShowBubble: replayTriggered);
     }
   }
 
-  void _updateMood() {
+  void _syncState({bool forceShowBubble = false}) {
     final s = widget.state;
     final feedback = s.showMoveFeedback ? s.coachFeedback : null;
-    final oldMood = _mood;
+    final hint = s.activeHint;
+    final isThinking = s.showComputerThinking;
 
     if (feedback != null) {
       _mood = _moodFromClassification(feedback.classification);
-      // Generate a contextual reaction from personality + classification
       _currentReaction = _generateReaction(feedback, s);
-      if (s.showComputerThinking) {
-        _startMessageCycle();
-      } else {
-        _stopMessageCycle();
-      }
-    } else if (s.activeHint != null) {
+    } else if (hint != null) {
       _mood = RobotMood.hinting;
-      _stopMessageCycle();
-    } else if (s.showComputerThinking) {
+    } else if (isThinking) {
       _mood = RobotMood.thinking;
-      _startMessageCycle();
     } else if (s.isGameOver) {
       _mood = RobotMood.celebrating;
-      _stopMessageCycle();
     } else {
-      // Player's turn — show idle reactions
       _mood = RobotMood.idle;
-      _stopMessageCycle();
-      _currentReaction = _pickRandomMessage(RobotMood.idle);
+      _currentReaction = null;
     }
 
-    // Only rebuild if mood actually changed
-    if (oldMood != _mood && mounted) {
-      setState(() {});
+    final signature = _computeSignature(feedback, hint, isThinking, s);
+    if (signature == null) {
+      _lastBubbleSignature = null;
+      _hideBubble();
+      if (mounted) setState(() {});
+      return;
+    }
+
+    if (forceShowBubble || signature != _lastBubbleSignature) {
+      _lastBubbleSignature = signature;
+      final duration = hint != null
+          ? const Duration(seconds: 6)
+          : isThinking
+              ? const Duration(milliseconds: 3500)
+              : const Duration(milliseconds: 4500);
+      _showBubbleFor(duration);
+    }
+  }
+
+  String? _computeSignature(
+    CoachFeedback? feedback,
+    HintResult? hint,
+    bool isThinking,
+    GameState s,
+  ) {
+    if (hint != null) {
+      return 'hint:${hint.bestMoveAlgebraic}:${hint.currentHintText}';
+    }
+    if (feedback != null) {
+      return 'fb:${feedback.timestamp.microsecondsSinceEpoch}:${feedback.message}';
+    }
+    if (isThinking) {
+      return 'think:${s.currentFEN}:${s.aiMessage ?? ''}';
+    }
+    return null;
+  }
+
+  void _showBubbleFor(Duration duration) {
+    _bubbleHideTimer?.cancel();
+    if (!_bubbleVisible) {
+      _bubbleVisible = true;
+    }
+    if (mounted) setState(() {});
+    _bubbleHideTimer = Timer(duration, () {
+      if (mounted) {
+        setState(() {
+          _bubbleVisible = false;
+        });
+      }
+    });
+  }
+
+  void _hideBubble() {
+    _bubbleHideTimer?.cancel();
+    _bubbleHideTimer = null;
+    _bubbleVisible = false;
+  }
+
+  void _handleIconTap() {
+    if (widget.onIconTap != null) {
+      widget.onIconTap!();
+      return;
+    }
+    if (_bubbleVisible) {
+      setState(() => _hideBubble());
+    } else {
+      _showBubbleFor(
+        widget.state.activeHint != null
+            ? const Duration(seconds: 6)
+            : const Duration(milliseconds: 4500),
+      );
     }
   }
 
@@ -203,15 +223,9 @@ class _ReactingRobotWidgetState extends State<ReactingRobotWidget>
   }
 
   String _generateReaction(CoachFeedback feedback, GameState state) {
-    // Use personality to flavor the message
-    final personality = state.activePersonality ?? AIPersonality.aggressive;
-    final classification = feedback.classification;
-
-    // If feedback already has a rich message, use it
     if (feedback.message.isNotEmpty) return feedback.message;
-
-    // Map classification to string key for personality engine
-    final classKey = switch (classification) {
+    final personality = state.activePersonality ?? AIPersonality.aggressive;
+    final classKey = switch (feedback.classification) {
       MoveClassification.brilliant => 'brilliant',
       MoveClassification.best => 'best',
       MoveClassification.good => 'good',
@@ -219,52 +233,27 @@ class _ReactingRobotWidgetState extends State<ReactingRobotWidget>
       MoveClassification.mistake => 'mistake',
       MoveClassification.blunder => 'blunder',
     };
-
-    // Get personality-flavored reaction
     return personality.getMoveReaction(classKey);
   }
 
-  String _pickRandomMessage(RobotMood mood) {
-    final pool = _moodReactions[mood] ?? _moodReactions[RobotMood.idle]!;
-    return pool[math.Random().nextInt(pool.length)];
-  }
-
   void _startBlinkLoop() {
-    Future.doWhile(() async {
-      if (!mounted) return false;
-      // Random delay between blinks (2-5 seconds)
-      await Future.delayed(
-          Duration(milliseconds: 2000 + math.Random().nextInt(3000)));
-      if (!mounted) return false;
+    if (!widget.showIcon) return;
+    _blinkTimer = Timer(
+        Duration(milliseconds: 1200 + math.Random().nextInt(1800)), () async {
       await _blinkController.forward();
+      if (!mounted) return;
       await _blinkController.reverse();
-      return mounted;
+      if (mounted) _startBlinkLoop();
     });
   }
 
-  void _startMessageCycle() {
-    _messageCycleTimer?.cancel();
-    _messageCycleTimer =
-        Timer.periodic(const Duration(milliseconds: 2800), (_) {
-      if (mounted && widget.state.showComputerThinking) {
-        setState(() {
-          _messageIndex++;
-        });
-      }
-    });
-  }
-
-  void _stopMessageCycle() {
-    _messageCycleTimer?.cancel();
-    _messageCycleTimer = null;
-  }
+  Timer? _blinkTimer;
 
   @override
   void dispose() {
-    _messageCycleTimer?.cancel();
+    _blinkTimer?.cancel();
+    _bubbleHideTimer?.cancel();
     _blinkController.dispose();
-    _breathController.dispose();
-    _handController.dispose();
     _pulseController.dispose();
     super.dispose();
   }
@@ -294,82 +283,83 @@ class _ReactingRobotWidgetState extends State<ReactingRobotWidget>
         RobotMood.celebrating => AppTheme.goldLight,
       };
 
+  String? _resolveBubbleMessage() {
+    final s = widget.state;
+    final feedback = s.showMoveFeedback ? s.coachFeedback : null;
+    final hint = s.activeHint;
+    final isThinking = s.showComputerThinking;
+
+    if (hint != null) {
+      return hint.currentHintText.replaceAll('\n', ' ').trim();
+    }
+    if (feedback != null) {
+      final msg = (_currentReaction ?? feedback.message).trim();
+      return msg.isNotEmpty ? msg.replaceAll('\n', ' ') : null;
+    }
+    if (isThinking) {
+      final msg = s.aiMessage?.trim();
+      if (msg != null && msg.isNotEmpty) {
+        return msg.replaceAll('\n', ' ');
+      }
+      return _thinkingShortLines[
+          s.moveHistory.length % _thinkingShortLines.length];
+    }
+    return null;
+  }
+
   // ═══════════════════════════════════════════════
   // BUILD
   // ═══════════════════════════════════════════════
   @override
   Widget build(BuildContext context) {
     final s = widget.state;
-    final feedback = s.showMoveFeedback ? s.coachFeedback : null;
-    final hint = s.activeHint;
-    // In practice mode, suppress thinking display — only show reactions & hints
-    final isThinking = s.showComputerThinking;
+    final isActive =
+        s.showComputerThinking || s.showMoveFeedback || s.activeHint != null;
+    if (!isActive) return const SizedBox.shrink();
 
-    // Determine what message to show
-    String bubbleText;
-    String? subtextStr;
-    bool showBubble = true;
+    final bubbleText = _resolveBubbleMessage();
+    final showBubbleNow =
+        widget.showBubble && _bubbleVisible && bubbleText != null;
 
-    if (isThinking) {
-      final thinkMsgs = _moodReactions[RobotMood.thinking]!;
-      final thinkText =
-          s.aiMessage ?? thinkMsgs[_messageIndex % thinkMsgs.length];
-
-      if (feedback != null) {
-        // Unify coaching feedback with thinking indicator
-        bubbleText = '${_currentReaction ?? feedback.message}\n\n$thinkText';
-        subtextStr = feedback.explanation;
-      } else {
-        bubbleText = thinkText;
-      }
-    } else if (hint != null) {
-      bubbleText = '${hint.currentLevelEmoji} ${hint.currentLevelLabel}';
-      subtextStr = hint.currentHintText;
-    } else if (feedback != null) {
-      bubbleText = _currentReaction ?? feedback.message;
-      subtextStr = feedback.explanation;
-    } else if (_mood == RobotMood.idle || _mood == RobotMood.celebrating) {
-      bubbleText = _currentReaction ?? _pickRandomMessage(_mood);
-    } else {
-      showBubble = false;
-      bubbleText = '';
+    if (!widget.showIcon) {
+      if (!showBubbleNow) return const SizedBox.shrink();
+      return _buildQuoteBubble(text: bubbleText);
     }
 
     return Row(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.end,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        // 🤖 ANIMATED ROBOT AVATAR
-        _buildRobotAvatar()
-            .animate()
-            .slideX(
-                begin: -0.5,
-                end: 0,
-                duration: 400.ms,
-                curve: Curves.easeOutBack)
-            .fadeIn(),
-
-        const SizedBox(width: 6),
-
-        // 💬 UNIFIED QUOTE BUBBLE
-        if (showBubble)
+        GestureDetector(
+          onTap: _handleIconTap,
+          child: _buildBlinkingIcon(),
+        ),
+        if (widget.showBubble && bubbleText != null) ...[
+          const SizedBox(width: 8),
           Flexible(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _buildQuoteBubble(
-                  context: context,
-                  text: bubbleText,
-                  subtext: subtextStr,
-                  hint: hint,
-                  isThinking: isThinking,
+            child: AnimatedSwitcher(
+              duration: 240.ms,
+              transitionBuilder: (child, anim) => FadeTransition(
+                opacity: anim,
+                child: SlideTransition(
+                  position: anim.drive(
+                    Tween<Offset>(
+                      begin: const Offset(-0.08, 0),
+                      end: Offset.zero,
+                    ),
+                  ),
+                  child: child,
                 ),
-                if (hint != null && !isThinking)
-                  _buildHintUpgradeBar(context, hint),
-              ],
+              ),
+              child: showBubbleNow
+                  ? _buildQuoteBubble(
+                      key: ValueKey(bubbleText),
+                      text: bubbleText,
+                    )
+                  : const SizedBox.shrink(key: ValueKey('hidden')),
             ),
           ),
+        ],
       ],
     );
   }
