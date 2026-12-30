@@ -13,6 +13,7 @@ import '../../../domain/engine/coach_controller.dart';
 import '../../../data/repositories/game_repository.dart';
 import '../../../data/models/game_model.dart';
 import '../../../data/models/game_config.dart';
+import '../../../data/models/user_model.dart';
 import '../../../data/models/coach_model.dart';
 import '../../../data/models/tutorial_model.dart';
 import '../../../data/models/puzzle_model.dart';
@@ -830,7 +831,7 @@ class GameBloc extends Bloc<GameEvent, GameState> {
   final AuthRepository _authRepository;
   final PuzzleRepository _puzzleRepository;
   final ThemeBloc _themeBloc;
-  final AchievementService _achievementService;
+  final AchievementService achievements;
   final MissionService _missionService;
   String? _gameId;
   int? _difficultyLevel;
@@ -859,7 +860,7 @@ class GameBloc extends Bloc<GameEvent, GameState> {
   CoachController get coachController => _coachController;
 
   GameBloc(this._gameRepository, this._authRepository, this._puzzleRepository,
-      this._themeBloc, this._achievementService, this._missionService,
+      this._themeBloc, this.achievements, this._missionService,
       {AIEngineController? engineController, CoachController? coachController})
       : _engineController = engineController ?? AIEngineController(),
         _coachController = coachController ?? CoachController(),
@@ -1794,7 +1795,7 @@ class GameBloc extends Bloc<GameEvent, GameState> {
               '🎓 Lesson Complete! ${currentStep.successMessage ?? "Well done!"}',
           status: GameStatus.draw, // Mark as finished
         ));
-        _achievementService.evaluateSpecialActions('tutorial');
+        achievements.evaluateSpecialActions('tutorial');
       } else {
         final nextStep = state.tutorial!.steps[nextIdx];
         if (nextStep.isCompletion) {
@@ -1804,7 +1805,7 @@ class GameBloc extends Bloc<GameEvent, GameState> {
             tutorialMessage: nextStep.text,
             status: GameStatus.draw, // Mark as finished
           ));
-          _achievementService.evaluateSpecialActions('tutorial');
+          achievements.evaluateSpecialActions('tutorial');
         } else {
           await _autoAdvanceTutorialBoardForStep(nextStep, emit);
           // Advance to the next interactive step
@@ -2081,7 +2082,7 @@ class GameBloc extends Bloc<GameEvent, GameState> {
         isAIThinking: false,
         lastMoveTimestamp: DateTime.now(),
       ));
-      _achievementService.evaluateSpecialActions('undo');
+      achievements.evaluateSpecialActions('undo');
       return;
     }
 
@@ -2156,7 +2157,7 @@ class GameBloc extends Bloc<GameEvent, GameState> {
       emit(state.copyWith(clearUndoPenalty: true));
     }
 
-    _achievementService.evaluateSpecialActions('undo');
+    achievements.evaluateSpecialActions('undo');
   }
 
   void _onResign(GameResignEvent event, Emitter<GameState> emit) {
@@ -3038,7 +3039,298 @@ class GameBloc extends Bloc<GameEvent, GameState> {
             : isDraw
                 ? user.stats.currentStreak
                 : 0);
-    _achievementService.evaluatePostGame(state, user.stats);
+    evaluatePostGame(state, user.stats);
+  }
+
+  int evaluatePostGame(GameState state, UserStats stats,
+      {bool syncToServer = true}) {
+    int totalPoints = 0;
+    // Beginner
+    if (state.moveHistory.isNotEmpty) {
+      totalPoints +=
+          achievements.unlockAchievement('first_move', syncToServer: syncToServer);
+    }
+    if (stats.wins > 0) {
+      totalPoints += achievements.unlockAchievement('first_win', syncToServer: syncToServer);
+    }
+    // first_capture: check that the PLAYER captured an opponent piece
+    final playerCapturedOpponent = state.playerColor == PieceColor.white
+        ? state.capturedBlack.isNotEmpty
+        : state.capturedWhite.isNotEmpty;
+    if (playerCapturedOpponent) {
+      totalPoints +=
+          achievements.unlockAchievement('first_capture', syncToServer: syncToServer);
+    }
+    final playerMoves = state.moveHistory
+        .asMap()
+        .entries
+        .where((entry) => _isPlayerMove(entry.key, state.playerColor))
+        .map((entry) => entry.value)
+        .toList();
+    final playerNotation =
+        playerMoves.map((m) => m.algebraic ?? m.toAlgebraic()).join(' ');
+    if (playerNotation.contains('+') || playerNotation.contains('#')) {
+      totalPoints +=
+          achievements.unlockAchievement('first_check', syncToServer: syncToServer);
+    }
+    if (playerMoves.any((m) => m.isCastle)) {
+      totalPoints +=
+          achievements.unlockAchievement('first_castle', syncToServer: syncToServer);
+    }
+    totalPoints += achievements.updateProgress('play_5_games', stats.gamesPlayed,
+        syncToServer: syncToServer);
+    if (stats.gamesPlayed >= 5) {
+      totalPoints +=
+          achievements.unlockAchievement('play_5_games', syncToServer: syncToServer);
+    }
+    totalPoints += achievements.updateProgress('play_100_games', stats.gamesPlayed,
+        syncToServer: syncToServer);
+    if (stats.gamesPlayed >= 100) {
+      totalPoints +=
+          achievements.unlockAchievement('play_100_games', syncToServer: syncToServer);
+    }
+
+    if (state.hintsUsed > 0) {
+      totalPoints += achievements.unlockAchievement('use_hint', syncToServer: syncToServer);
+    }
+    // first_undo is evaluated on actual undo, or if they have undos locally
+
+    final isPlayerWin = (state.result == GameResult.whiteWins &&
+            state.playerColor == PieceColor.white) ||
+        (state.result == GameResult.blackWins &&
+            state.playerColor == PieceColor.black);
+
+    if (isPlayerWin) {
+      final playerLostQueen = state.playerColor == PieceColor.white
+          ? state.capturedWhite.any((p) => p.type == PieceType.queen)
+          : state.capturedBlack.any((p) => p.type == PieceType.queen);
+      if (playerLostQueen) {
+        totalPoints +=
+            achievements.unlockAchievement('queen_sacrifice', syncToServer: syncToServer);
+      }
+
+      // Strategy: no_pieces_lost — works in ALL modes, not just singlePlayer
+      if (state.playerColor == PieceColor.white &&
+          state.capturedWhite.isEmpty) {
+        totalPoints +=
+            achievements.unlockAchievement('no_pieces_lost', syncToServer: syncToServer);
+      } else if (state.playerColor == PieceColor.black &&
+          state.capturedBlack.isEmpty) {
+        totalPoints +=
+            achievements.unlockAchievement('no_pieces_lost', syncToServer: syncToServer);
+      }
+    }
+
+    // Bounty Hunter (Capture Opposition Queen in Multiplayer)
+    if (state.mode == GameMode.multiplayer) {
+      final capturedOppPieces = state.playerColor == PieceColor.white
+          ? state.capturedBlack
+          : state.capturedWhite;
+      if (capturedOppPieces.any((p) => p.type == PieceType.queen)) {
+        totalPoints += achievements.recordLocalCounter(
+            'mp_queens_captured', 'bounty_hunter',
+            syncToServer: syncToServer);
+      }
+    }
+
+    // Combat
+    totalPoints +=
+        achievements.updateProgress('win_10', stats.wins, syncToServer: syncToServer);
+    totalPoints +=
+        achievements.updateProgress('win_50', stats.wins, syncToServer: syncToServer);
+    totalPoints +=
+        achievements.updateProgress('win_100', stats.wins, syncToServer: syncToServer);
+    if (stats.wins >= 10) {
+      totalPoints += achievements.unlockAchievement('win_10', syncToServer: syncToServer);
+    }
+    if (stats.wins >= 50) {
+      totalPoints += achievements.unlockAchievement('win_50', syncToServer: syncToServer);
+    }
+    if (stats.wins >= 100) {
+      totalPoints += achievements.unlockAchievement('win_100', syncToServer: syncToServer);
+    }
+
+    totalPoints += achievements.updateProgress('win_streak_3', stats.currentStreak,
+        syncToServer: syncToServer);
+    totalPoints += achievements.updateProgress('win_streak_5', stats.currentStreak,
+        syncToServer: syncToServer);
+    totalPoints += achievements.updateProgress('win_streak_10', stats.currentStreak,
+        syncToServer: syncToServer);
+
+    // Beating AIs
+    if (isPlayerWin && state.mode == GameMode.singlePlayer) {
+      if (state.aiDifficulty == AIDifficulty.basic) {
+        totalPoints +=
+            achievements.unlockAchievement('beat_ai_basic', syncToServer: syncToServer);
+      }
+      if (state.aiDifficulty == AIDifficulty.intermediate) {
+        totalPoints += achievements.unlockAchievement('beat_ai_intermediate',
+            syncToServer: syncToServer);
+      }
+      if (state.aiDifficulty == AIDifficulty.advanced ||
+          state.aiDifficulty == AIDifficulty.aiMode) {
+        totalPoints +=
+            achievements.unlockAchievement('beat_ai_advanced', syncToServer: syncToServer);
+      }
+      if (state.aiDifficulty == AIDifficulty.impossible) {
+        totalPoints +=
+            achievements.unlockAchievement('beat_ai_impossible', syncToServer: syncToServer);
+      }
+    }
+
+    // Accuracy
+    if (state.accuracy >= 90.0) {
+      totalPoints +=
+          achievements.unlockAchievement('accuracy_90', syncToServer: syncToServer);
+    }
+    if (state.accuracy >= 95.0) {
+      totalPoints +=
+          achievements.unlockAchievement('accuracy_95', syncToServer: syncToServer);
+    }
+    if (state.blunders == 0 && isPlayerWin) {
+      totalPoints +=
+          achievements.unlockAchievement('zero_blunders', syncToServer: syncToServer);
+    }
+
+    // Promotions — only credit the PLAYER's promotions, not opponent's
+    for (final entry in state.moveHistory.asMap().entries) {
+      if (!_isPlayerMove(entry.key, state.playerColor)) continue;
+      final move = entry.value;
+      if (move.promotion == PieceType.queen) {
+        totalPoints +=
+            achievements.unlockAchievement('pawn_promotion', syncToServer: syncToServer);
+      } else if (move.promotion == PieceType.knight) {
+        totalPoints +=
+            achievements.unlockAchievement('promote_knight', syncToServer: syncToServer);
+      }
+      // En passant detection
+      if (move.isEnPassant) {
+        totalPoints +=
+            achievements.unlockAchievement('en_passant', syncToServer: syncToServer);
+      }
+    }
+
+    // Fast checkmate — MUST be player's win, not opponent's
+    if (state.status == GameStatus.checkmate && isPlayerWin) {
+      if (state.moveHistory.length <= 40) {
+        totalPoints += achievements.unlockAchievement('checkmate_fast',
+            syncToServer: syncToServer); // Under 20 full moves
+      }
+      if (state.moveHistory.length <= 8) {
+        totalPoints += achievements.unlockAchievement('scholars_mate',
+            syncToServer: syncToServer); // Under 4 full moves
+      }
+    }
+
+    // Long game — 100+ total moves (200 half-moves)
+    if (state.moveHistory.length >= 200) {
+      totalPoints += achievements.unlockAchievement('long_game', syncToServer: syncToServer);
+    }
+
+    // Depth Over Speed — Win a game with 50+ moves (100 half-moves)
+    if (isPlayerWin && state.moveHistory.length >= 100) {
+      totalPoints +=
+          achievements.unlockAchievement('tc_depth_over_speed', syncToServer: syncToServer);
+    }
+
+    // Social / Multiplayer
+    if (stats.multiplayerWins > 0) {
+      totalPoints +=
+          achievements.unlockAchievement('mp_first_win', syncToServer: syncToServer);
+    }
+    totalPoints += achievements.updateProgress('mp_win_10', stats.multiplayerWins,
+        syncToServer: syncToServer);
+    totalPoints += achievements.updateProgress('mp_win_50', stats.multiplayerWins,
+        syncToServer: syncToServer);
+    if (stats.multiplayerWins >= 50) {
+      totalPoints += achievements.unlockAchievement('mp_win_50', syncToServer: syncToServer);
+    }
+
+    // Daily Warrior (Play 3 multiplayer games in one day)
+    if (state.mode == GameMode.multiplayer) {
+      totalPoints += achievements.recordMultiplayerGameToday(
+          syncToServer: syncToServer);
+    }
+
+    // Speed Demon (Win any MP game in under 2 minutes)
+    if (state.mode == GameMode.multiplayer &&
+        isPlayerWin &&
+        state.gameDurationSeconds > 0 &&
+        state.gameDurationSeconds < 120) {
+      totalPoints +=
+          achievements.unlockAchievement('speed_demon_mp', syncToServer: syncToServer);
+    }
+
+    // Win on time — opponent ran out of clock
+    if (isPlayerWin &&
+        state.gameReason != null &&
+        state.gameReason!.toLowerCase().contains('time')) {
+      totalPoints +=
+          achievements.unlockAchievement('win_on_time', syncToServer: syncToServer);
+    }
+
+    // Survive low time — Win with less than 10 seconds remaining
+    if (isPlayerWin && state.mode != GameMode.twoPlayer) {
+      final playerTimeMs = state.playerColor == PieceColor.white
+          ? state.whiteTimeMs
+          : state.blackTimeMs;
+      if (playerTimeMs > 0 && playerTimeMs < 10000) {
+        totalPoints +=
+            achievements.unlockAchievement('survive_low_time', syncToServer: syncToServer);
+      }
+    }
+
+    // Mastery
+    // elo_1200: use > 0 since default starting ELO IS 0 now
+    if (stats.eloRating > 0) {
+      totalPoints += achievements.unlockAchievement('elo_1200', syncToServer: syncToServer);
+    }
+    if (stats.eloRating >= 1500) {
+      totalPoints += achievements.unlockAchievement('elo_1500', syncToServer: syncToServer);
+    }
+    if (stats.eloRating >= 1800) {
+      totalPoints += achievements.unlockAchievement('elo_1800', syncToServer: syncToServer);
+    }
+    if (stats.eloRating >= 2000) {
+      totalPoints += achievements.unlockAchievement('elo_2000', syncToServer: syncToServer);
+    }
+    if (stats.eloRating >= 2200) {
+      totalPoints += achievements.unlockAchievement('elo_2200', syncToServer: syncToServer);
+    }
+
+    // Puzzles
+    if (stats.puzzlesSolved > 0) {
+      totalPoints += achievements.updateProgress('puzzle_10', stats.puzzlesSolved,
+          syncToServer: syncToServer);
+      totalPoints += achievements.updateProgress('puzzle_50', stats.puzzlesSolved,
+          syncToServer: syncToServer);
+      if (stats.puzzlesSolved >= 10) {
+        totalPoints +=
+            achievements.unlockAchievement('puzzle_10', syncToServer: syncToServer);
+      }
+      if (stats.puzzlesSolved >= 50) {
+        totalPoints +=
+            achievements.unlockAchievement('puzzle_50', syncToServer: syncToServer);
+      }
+    }
+    if (state.isPuzzleRush) {
+      totalPoints +=
+          achievements.unlockAchievement('puzzle_rush_survive', syncToServer: syncToServer);
+    }
+
+    // Tournament Star
+    if (state.mode == GameMode.multiplayer && state.isTournamentGame) {
+      totalPoints += achievements.recordLocalCounter(
+          'tournament_games_played', 'tournament_star',
+          syncToServer: syncToServer);
+    }
+    return totalPoints;
+  }
+
+  bool _isPlayerMove(int moveIndex, PieceColor? playerColor) {
+    if (playerColor == null) return true;
+    final isWhiteMove = moveIndex % 2 == 0;
+    return (playerColor == PieceColor.white) == isWhiteMove;
   }
 
   Future<void> _finalizeGameAnalysis(Emitter<GameState> emit) async {

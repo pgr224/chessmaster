@@ -10,7 +10,6 @@ import '../../data/repositories/puzzle_repository.dart';
 import '../../data/repositories/tournament_repository.dart';
 import '../../data/services/multiplayer_service.dart';
 import '../../presentation/blocs/auth/auth_bloc.dart';
-import '../../presentation/blocs/game/game_bloc.dart';
 import '../../presentation/blocs/multiplayer/multiplayer_bloc.dart';
 import '../../presentation/blocs/theme/theme_bloc.dart';
 import '../../presentation/blocs/settings/settings_bloc.dart';
@@ -136,16 +135,6 @@ Future<void> init() async {
   // ── BLoCs ──
   sl.registerLazySingleton<AuthBloc>(
     () => AuthBloc(sl<AuthRepository>(), sl<AchievementService>()),
-  );
-  sl.registerFactory<GameBloc>(
-    () => GameBloc(
-      sl<GameRepository>(),
-      sl<AuthRepository>(),
-      sl<PuzzleRepository>(),
-      sl<ThemeBloc>(),
-      sl<AchievementService>(),
-      sl<MissionService>(),
-    ),
   );
   sl.registerLazySingleton<MultiplayerBloc>(
     () => MultiplayerBloc(sl<MultiplayerService>(), sl<AuthBloc>(),

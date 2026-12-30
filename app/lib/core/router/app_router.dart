@@ -15,7 +15,6 @@ import 'deferred_screen.dart';
 import 'guest_access_policy.dart';
 import '../../presentation/widgets/guest_account_prompt.dart';
 import '../../presentation/blocs/auth/auth_bloc.dart';
-import '../../presentation/blocs/game/game_bloc.dart';
 import '../../presentation/screens/splash/splash_screen.dart';
 import '../../presentation/screens/onboarding/onboarding_screen.dart';
 import '../../presentation/screens/home/home_screen.dart';
@@ -168,11 +167,10 @@ class AppRouter {
         builder: (context, state) {
           final extra = state.extra;
           if (extra is GameRouteExtra) {
-            return BlocProvider<GameBloc>(
-              create: (_) => di.sl<GameBloc>(),
-              child: DeferredScreen(
-                loadLibrary: gameplay.loadLibrary,
-                builder: (_) => gameplay.GameScreen(
+            return DeferredScreen(
+              loadLibrary: gameplay.loadLibrary,
+              builder: (_) => gameplay.wrapGameBloc(
+                gameplay.GameScreen(
                   config: extra.config,
                   tutorial: extra.tutorial,
                 ),
@@ -187,12 +185,10 @@ class AppRouter {
                   difficulty: AIDifficulty.basic,
                 );
 
-          return BlocProvider<GameBloc>(
-            create: (_) => di.sl<GameBloc>(),
-            child: DeferredScreen(
-              loadLibrary: gameplay.loadLibrary,
-              builder: (_) => gameplay.GameScreen(config: config),
-            ),
+          return DeferredScreen(
+            loadLibrary: gameplay.loadLibrary,
+            builder: (_) =>
+                gameplay.wrapGameBloc(gameplay.GameScreen(config: config)),
           );
         },
       ),
@@ -229,14 +225,13 @@ class AppRouter {
       GoRoute(
         path: '/room/:gameId',
         name: 'game_room',
-        builder: (context, state) => BlocProvider<GameBloc>(
-          key: ValueKey(state.pathParameters['gameId']),
-          create: (_) => di.sl<GameBloc>(),
-          child: DeferredScreen(
-            loadLibrary: gameplay.loadLibrary,
-            builder: (_) => gameplay.GameRoomScreen(
+        builder: (context, state) => DeferredScreen(
+          loadLibrary: gameplay.loadLibrary,
+          builder: (_) => gameplay.wrapGameBloc(
+            gameplay.GameRoomScreen(
               gameId: state.pathParameters['gameId']!,
             ),
+            key: ValueKey(state.pathParameters['gameId']),
           ),
         ),
       ),

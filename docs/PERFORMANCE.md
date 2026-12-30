@@ -76,3 +76,74 @@ This workspace initially lacked its Flutter manifest and many imported Dart file
 ## Gameplay/notification follow-up verification
 
 The subsequent gameplay and notification repairs retain deferred loading and lazy AI startup. The current optimized main.dart.js is 3,592,480 bytes (about 3.59 MB) and has 41 referenced deferred chunks. The release web build succeeds. The expanded checks pass 51 Flutter tests, 36 backend unit tests, 3 real local Worker/D1/DO/WebSocket integration tests and 25 JavaScript checks. Backend TypeScript checks pass. Device push delivery remains unverified until owner configuration; see NOTIFICATIONS.md for the Firebase-free PWA path and optional native FCM setup. No deployment was performed.
+
+## Startup performance pass — 30 December 2026
+
+Four changes from a read-only startup audit, applied with no functionality removed.
+
+### 1. Onboarding renders immediately on a fresh browser
+
+`AuthBloc._onInitialize` now reads the cached user first and emits
+`AuthAuthenticatedState` (or `AuthUnauthenticatedState`) synchronously — no
+`AuthLoadingState` on this path — then runs `getCurrentUser()` in the background
+with an 8-second timeout. A stale background result is discarded once an
+explicit sign-in or guest choice bumps the attempt counter, so local-first
+startup can never override a deliberate user action. Splash routing is
+unchanged.
+
+### 2. Gameplay logic deferred with its screens
+
+- `GameBloc` construction moved out of the startup DI container and router;
+  the three `BlocProvider<GameBloc>` sites build inside `DeferredScreen` via
+  `gameplay.wrapGameBloc()`.
+- Post-game achievement evaluation (`evaluatePostGame`, `_isPlayerMove`) moved
+  from the eagerly loaded `AchievementService` into `GameBloc`; the service
+  keeps only the small `recordLocalCounter` / `recordMultiplayerGameToday`
+  helpers. The achievement catalog itself stays eager.
+- Result: `main.dart.js` 3,583,752 → 3,426,902 bytes (−156,850, −4.4%).
+  Post-game achievement strings (`mp_queens_captured`, `last_mp_date`) are
+  absent from eager `main.dart.js` and live in `main.dart.js_1.part.js`
+  (336,645 B).
+
+### 3. Splash/onboarding/Home fonts bundled
+
+13 TTFs (Fredoka 400/500/600/700, Baloo2 400–800, Jura 400–700) added to
+`assets/fonts/` and declared in `pubspec.yaml`, each sha256-verified against
+the google_fonts 8.0.2 `GoogleFontsFile` maps. Bundled pubspec assets win the
+`loadFontIfNecessary` lookup before device FS and HTTP, so first paint no
+longer waits on runtime font fetches; returned styles keep the
+`fontFamily`/`fontFamilyFallback` pair, and bold/italic sites resolve to the
+bundled weights (Fredoka w800/w900 → w700). Non-bundled families (inter,
+jetBrainsMono, outfit, vt323, shareTechMono) remain runtime-fetched — they
+appear only in game/tournament screens, not startup. Build output ships 14
+TTFs (13 new + NotoSans) with a correct `FontManifest.json`; `main.dart.js`
+unchanged.
+
+### 4. Flutter Wasm (Skwasm) build tested against the current JS build
+
+`flutter build web --wasm --release` produces `main.dart.wasm` (3,845,828 B)
++ `main.dart.mjs` (40,336 B) alongside the full dart2js/CanvasKit fallback.
+Measured locally with headless Chromium behind a static server that replays
+production's `COOP: same-origin` / `COEP: require-corp` headers (required for
+multithreaded Skwasm), three runs each, time from navigation start to the
+first Flutter canvas:
+
+| Scenario | First canvas (median of 3) | Transfer |
+|---|---:|---:|
+| JS build (current CanvasKit), cold | 6,462 ms | 7.23 MB |
+| JS build, warm reload | 4,484 ms | 14 KB |
+| Wasm build (Skwasm), cold | 2,224 ms | 7.07 MB |
+| Wasm build (Skwasm), warm reload | 2,144 ms | 15 KB |
+| Wasm build with JS fallback (probes failed) | 4,675 ms | 3.44 MB |
+
+Skwasm reaches first canvas ~2.9× faster than CanvasKit on a cold load and
+~2× faster warm, at slightly lower total transfer. Verified in the same runs:
+`crossOriginIsolated === true` in every scenario; with `WebAssembly.validate`
+overridden to fail only the loader's tiny feature probes
+(`_flutter.supportsDart2Wasm === false`), the wasm build correctly falls back
+to `main.dart.js` + CanvasKit. Deferred routes behave per build target:
+guest → `/learn` fetched 17 `main.dart.js_*.part.js` chunks (353,951 B) on
+the JS build and rendered `📚 Chess Academy`, while the wasm build rendered
+the same screen with zero part fetches (deferred code compiles into the
+single `main.dart.wasm`). Harness and raw results: `/tmp/opencode/perf/`
+(`test.mjs`, `deferred.mjs`, `*-results.txt`).

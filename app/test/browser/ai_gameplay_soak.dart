@@ -108,7 +108,14 @@ Future<void> main() async {
   when(() => games.setLastActiveGameId(any())).thenAnswer((_) async {});
   when(() => games.completeGame(any())).thenAnswer((_) async {});
   when(() => achievements.evaluateSpecialActions(any())).thenReturn(0);
-  when(() => achievements.evaluatePostGame(any(), any())).thenReturn(0);
+  when(() => achievements.unlockAchievement(any(),
+      syncToServer: any(named: 'syncToServer'))).thenReturn(0);
+  when(() => achievements.updateProgress(any(), any(),
+      syncToServer: any(named: 'syncToServer'))).thenReturn(0);
+  when(() => achievements.recordLocalCounter(any(), any(),
+      syncToServer: any(named: 'syncToServer'))).thenReturn(0);
+  when(() => achievements.recordMultiplayerGameToday(
+      syncToServer: any(named: 'syncToServer'))).thenReturn(0);
   when(() => missions.recordGameResult(any(),
       isWin: any(named: 'isWin'),
       isOnline: any(named: 'isOnline'),

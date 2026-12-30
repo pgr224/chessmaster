@@ -133,33 +133,38 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
 
   Future<void> _onInitialize(
       AuthInitializeEvent event, Emitter<AuthState> emit) async {
-    emit(AuthLoadingState());
+    final attempt = ++_authAttempt;
+
+    // 1) Local first: render the cached session (or onboarding) immediately
+    //    without waiting on the network.
+    UserModel? cachedUser;
     try {
-      // Try server-aware getCurrentUser with a hard timeout
+      cachedUser = await _repository.getCachedUser();
+    } catch (_) {
+      cachedUser = null;
+    }
+    if (attempt != _authAttempt || emit.isDone) return;
+    if (cachedUser != null) {
+      _syncUserAchievements(cachedUser);
+      emit(AuthAuthenticatedState(cachedUser));
+    } else {
+      emit(AuthUnauthenticatedState());
+    }
+
+    // 2) Account recovery in the background. The result is discarded when an
+    //    explicit sign-in / guest / sign-out started meanwhile or the bloc
+    //    is closing, so a late server answer can never override a choice the
+    //    user already made.
+    try {
       final user = await _repository
           .getCurrentUser()
           .timeout(const Duration(seconds: 8), onTimeout: () => null);
-      if (user != null) {
-        _syncUserAchievements(user);
-        emit(AuthAuthenticatedState(user));
-        return;
-      }
+      if (user == null || attempt != _authAttempt || emit.isDone) return;
+      _syncUserAchievements(user);
+      emit(AuthAuthenticatedState(user));
     } catch (_) {
-      // Network error — try local cache only
+      // Network error — the locally rendered state already stands.
     }
-
-    // Fallback: read ONLY from local cache (no network)
-    try {
-      final cachedUser = await _repository.getCachedUser();
-      if (cachedUser != null) {
-        _syncUserAchievements(cachedUser);
-        emit(AuthAuthenticatedState(cachedUser));
-        return;
-      }
-    } catch (_) {}
-
-    // No cached data available — genuinely unauthenticated
-    emit(AuthUnauthenticatedState());
   }
 
   Future<void> _onSilentLogin(
