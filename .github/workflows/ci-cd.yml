@@ -59,6 +59,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The runner's default JDK (25) cannot run the project's Gradle 8.14
+      # wrapper; Gradle 8.14 supports up to Java 24. Pin the LTS the project
+      # targets (jvmTarget = 17) so Build Android APK stops failing.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.0'
