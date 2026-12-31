@@ -188,10 +188,15 @@ class AIEngine {
       return _SearchResult(score: 0);
     }
 
-    // Move Ordering (Best move from TT or captures first)
+    // Move Ordering (captures first). The comparator must be a consistent
+    // weak ordering: comparing only `b` made two capture moves compare as
+    // greater-than-each-other, which Dart's sort rejects with a RangeError
+    // (index -1) once a node has several captures.
     moves.sort((a, b) {
-      if (b.capturedPiece != null) return 1;
-      return 0;
+      final aCaptures = a.capturedPiece != null;
+      final bCaptures = b.capturedPiece != null;
+      if (aCaptures == bCaptures) return 0;
+      return aCaptures ? -1 : 1;
     });
 
     Move? bestMove;
