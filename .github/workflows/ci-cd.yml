@@ -112,18 +112,26 @@ jobs:
     needs: test-and-build
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      deployments: write
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download web build
         uses: actions/download-artifact@v4
         with:
           name: web-build
           path: web-build
 
+      # cloudflare/pages-action was deleted by Cloudflare; wrangler-action is the
+      # supported replacement. --branch=main matches the project's production
+      # branch, so this is a production deploy (as pages-action's branchless
+      # upload was).
       - name: Deploy to Cloudflare Pages
-        uses: cloudflare/pages-action@v1
+        uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          projectName: chessmaster-app
-          directory: web-build
+          command: pages deploy web-build --project-name=chessmaster-app --branch=main
           gitHubToken: ${{ secrets.GITHUB_TOKEN }}
