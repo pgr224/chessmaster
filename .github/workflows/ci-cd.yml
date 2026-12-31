@@ -9,6 +9,7 @@ on:
       - 'scripts/prune_web_chunks.py'
       - 'package.json'
       - 'package-lock.json'
+      - '.github/workflows/ci-cd.yml'
   pull_request:
     branches: [main]
     paths:
@@ -16,6 +17,7 @@ on:
       - 'scripts/prune_web_chunks.py'
       - 'package.json'
       - 'package-lock.json'
+      - '.github/workflows/ci-cd.yml'
 
 jobs:
   deploy-backend:
