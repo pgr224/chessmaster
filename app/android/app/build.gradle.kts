@@ -27,10 +27,9 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-
-        ndk {
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
-        }
+        // No ndk.abiFilters here: AGP 9 forbids abiFilters alongside the splits.abi
+        // config that --split-per-abi sets, and the Flutter plugin manages ABI
+        // filtering itself (PLATFORM_ABI_LIST) for non-split builds.
     }
 
     buildTypes {
