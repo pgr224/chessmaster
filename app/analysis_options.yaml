@@ -13,6 +13,8 @@ analyzer:
     - android/**
     - web/**
     - ios/**
+    # Vendored third-party packages keep their own lint baseline.
+    - third_party/**
 include: package:flutter_lints/flutter.yaml
 
 linter:

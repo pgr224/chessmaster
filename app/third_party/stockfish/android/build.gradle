@@ -1,0 +1,38 @@
+group 'com.stockfish'
+version '1.0'
+
+// Vendored from stockfish 1.8.1 (latest pub.dev release; upstream master is
+// unchanged) and patched for the Gradle 9 / AGP 9 toolchain:
+//  - removed the buildscript block: it called jcenter() (removed in Gradle 9)
+//    and pinned AGP 3.5.0; the app's root buildscript already provides AGP.
+//  - removed the rootProject.allprojects repository block: it called jcenter()
+//    again, and the app's root build.gradle.kts already declares
+//    google() + mavenCentral() for every project.
+
+apply plugin: 'com.android.library'
+
+android {
+    namespace 'com.arjanaswal.stockfish'
+
+    compileSdk 35
+
+    defaultConfig {
+        minSdk 21
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+        }
+        externalNativeBuild {
+            cmake {
+                cppFlags "-std=c++17"
+            }
+        }
+    }
+    lint {
+        disable 'InvalidPackage'
+    }
+    externalNativeBuild {
+        cmake {
+            path "CMakeLists.txt"
+        }
+    }
+}
