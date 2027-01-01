@@ -19,7 +19,10 @@ extension GameScreenPlayers on _GameScreenState {
       // Don't show AI thinking indicator for human opponents
       isOpponentThinking = false;
     } else if (isTwoPlayer) {
-      opponentName = isWhite ? 'Black' : 'White';
+      final customOpp = state.opponentName?.trim();
+      opponentName = (customOpp != null && customOpp.isNotEmpty)
+          ? customOpp
+          : (isWhite ? 'Black' : 'White');
       isOpponentThinking = false;
     } else {
       opponentName = _aiName(state.aiDifficulty);

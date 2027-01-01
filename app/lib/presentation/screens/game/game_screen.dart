@@ -141,7 +141,9 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
 
   bool _shouldUseCheckmateIntro(GameState state) {
     if (!state.isGameOver) return false;
-    if (!state.isOnline) return false;
+    if (state.mode == GameMode.tutorial || state.mode == GameMode.puzzle) {
+      return false;
+    }
     if (state.result == GameResult.draw) return false;
     return state.gameReason == null || state.gameReason == 'checkmate';
   }
@@ -311,7 +313,6 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
                           showAccuracy: constraints.maxWidth < 1080),
                     if (state.isPuzzleRush) _buildPuzzleRushOverlay(state),
                     if (state.showMiniLesson &&
-                        state.coachFeedback == null &&
                         !state.isOnline &&
                         state.mode != GameMode.twoPlayer)
                       _buildMiniLessonOverlay(context, state),
@@ -356,6 +357,8 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
                             state.status == GameStatus.checkmate &&
                                 (state.gameReason == null ||
                                     state.gameReason == 'checkmate'),
+                        delay: const Duration(milliseconds: 1800),
+                        introDuration: const Duration(milliseconds: 1200),
                         intro: _shouldUseCheckmateIntro(state)
                             ? _buildCheckmateIntroOverlay(state)
                             : null,

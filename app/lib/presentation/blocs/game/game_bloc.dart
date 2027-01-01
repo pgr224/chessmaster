@@ -631,6 +631,25 @@ class GameState extends Equatable {
               f.classification == MoveClassification.best ||
               f.classification == MoveClassification.brilliant)
           .length;
+
+      // In two-player mode, keep Black's accuracy/mistakes/blunders live too.
+      if ((mode ?? this.mode) == GameMode.twoPlayer) {
+        final blackScored = [
+          for (final key in keys)
+            if (!isFocusMove(key)) moveAnalysisByIndex[key]!
+        ];
+        opponentAccuracy = blackScored.isEmpty
+            ? 100.0
+            : blackScored.fold<double>(
+                    0, (total, f) => total + f.accuracyPercent) /
+                blackScored.length;
+        opponentMistakes = blackScored
+            .where((f) => f.classification == MoveClassification.mistake)
+            .length;
+        opponentBlunders = blackScored
+            .where((f) => f.classification == MoveClassification.blunder)
+            .length;
+      }
     }
     if (moveHistory != null && moveHistory.length < this.moveHistory.length) {
       hintedIndices =
@@ -775,8 +794,11 @@ class GameState extends Equatable {
         autoQueen,
         pendingMove,
         accuracy,
+        opponentAccuracy,
         mistakes,
+        opponentMistakes,
         blunders,
+        opponentBlunders,
         missedWins,
         bestMoves,
         xpGained,
@@ -1144,6 +1166,7 @@ class GameBloc extends Bloc<GameEvent, GameState> {
           ? playerColor
           : null,
       mode: config.mode,
+      opponentName: config.opponentName,
       tournamentId: config.tournamentId,
       aiDifficulty: difficulty,
       boardTheme: config.boardTheme ?? 'classic',
@@ -1679,6 +1702,7 @@ class GameBloc extends Bloc<GameEvent, GameState> {
       clearCoachMove: true,
       clearCoachMessage: true,
       clearCoachFeedback: true,
+      showMiniLesson: false,
     ));
 
     // Update Evaluation asynchronously to not block the UI
@@ -1922,8 +1946,16 @@ class GameBloc extends Bloc<GameEvent, GameState> {
       Vibration.vibrate(duration: 200);
     }
 
-    // Trigger AI if needed
-    if (!state.isGameOver &&
+    final shouldDelayAIForAnalysis = shouldAnalyze &&
+        !state.isGameOver &&
+        (state.mode == GameMode.singlePlayer ||
+            state.mode == GameMode.practice) &&
+        _engine.currentTurn != state.playerColor;
+
+    // Trigger AI immediately only when we don't need to analyze the human
+    // move first (so a blunder popup appears immediately before AI replies).
+    if (!shouldDelayAIForAnalysis &&
+        !state.isGameOver &&
         (state.mode == GameMode.singlePlayer ||
             state.mode == GameMode.practice) &&
         _engine.currentTurn != state.playerColor) {
@@ -2006,6 +2038,15 @@ class GameBloc extends Bloc<GameEvent, GameState> {
     final analyzedPosition = state.currentFEN;
     final (adaptiveMoveAccuracy, adaptiveCentipawnLoss) =
         await _analyzeCompletedMove(appliedMove, fenBeforeMove, emit);
+
+    if (shouldDelayAIForAnalysis &&
+        !emit.isDone &&
+        epoch == _analysisEpoch &&
+        !state.isGameOver &&
+        !state.showMiniLesson &&
+        _engine.currentTurn != state.playerColor) {
+      add(GameAIRequestEvent());
+    }
 
     if (emit.isDone ||
         epoch != _analysisEpoch ||
@@ -2478,6 +2519,12 @@ class GameBloc extends Bloc<GameEvent, GameState> {
   void _onDismissMiniLesson(
       GameDismissMiniLessonEvent event, Emitter<GameState> emit) {
     emit(state.copyWith(showMiniLesson: false));
+    if (!state.isGameOver &&
+        state.hasComputerOpponent &&
+        state.currentTurn != state.playerColor &&
+        !state.isAIThinking) {
+      add(GameAIRequestEvent());
+    }
   }
 
   /// Give up puzzle — reveal solution with child-friendly message
@@ -3345,7 +3392,10 @@ class GameBloc extends Bloc<GameEvent, GameState> {
             'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
       );
 
-      if (emit.isDone || epoch != _analysisEpoch || !state.isGameOver) return;
+      if (emit.isDone ||
+          epoch != _analysisEpoch ||
+          !state.isGameOver ||
+          analysis.isEmpty) return;
       final isWhite = state.playerColor == PieceColor.white;
       final won = (isWhite && state.result == GameResult.whiteWins) ||
           (!isWhite && state.result == GameResult.blackWins);

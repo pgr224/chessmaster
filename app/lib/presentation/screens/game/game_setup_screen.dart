@@ -14,13 +14,19 @@ import '../../../domain/engine/chess_engine.dart';
 import '../../widgets/chess_piece_widget.dart';
 
 class GameSetupScreen extends StatefulWidget {
-  const GameSetupScreen({super.key});
+  final GameMode initialMode;
+
+  const GameSetupScreen({
+    super.key,
+    this.initialMode = GameMode.singlePlayer,
+  });
 
   @override
   State<GameSetupScreen> createState() => _GameSetupScreenState();
 }
 
 class _GameSetupScreenState extends State<GameSetupScreen> {
+  final TextEditingController _opponentNameController = TextEditingController();
   AIDifficulty _difficulty = AIDifficulty.intermediate;
   String _playerColor = 'white';
   String _customStartColor = 'white';
@@ -30,7 +36,16 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
   String _pieceStyle = '3d';
   String _pieceShape = 'classic';
   int? _timeControl;
+  int _incrementSeconds = 0;
   bool _loadedThemePrefs = false;
+
+  bool get _isTwoPlayer => widget.initialMode == GameMode.twoPlayer;
+
+  @override
+  void dispose() {
+    _opponentNameController.dispose();
+    super.dispose();
+  }
 
   @override
   void didChangeDependencies() {
@@ -72,7 +87,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                   onPressed: () => context.pop(),
                 ),
                 title: Text(
-                  '🤖 New Game vs AI',
+                  _isTwoPlayer ? '👥 Two Player Setup' : '🤖 New Game vs AI',
                   style: GoogleFonts.fredoka(
                       color: AppTheme.textPrimary,
                       fontSize: 22,
@@ -84,21 +99,39 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                 padding: const EdgeInsets.all(20),
                 sliver: SliverList(
                   delegate: SliverChildListDelegate([
-                    // ── DIFFICULTY ──
-                    _sectionCard(
-                      title: '🧠 Difficulty',
-                      child: _buildDifficultySelector(),
-                    ).animate().fadeIn(delay: 100.ms).slideY(begin: 0.1),
+                    if (_isTwoPlayer) ...[
+                      // ── OPPONENT NAME ──
+                      _sectionCard(
+                        title: '👤 Opponent Name',
+                        child: _buildOpponentNameInput(),
+                      ).animate().fadeIn(delay: 100.ms).slideY(begin: 0.1),
 
-                    const SizedBox(height: 18),
+                      const SizedBox(height: 18),
 
-                    // ── COLOR ──
-                    _sectionCard(
-                      title: '♟️ Play As',
-                      child: _buildColorSelector(),
-                    ).animate().fadeIn(delay: 200.ms).slideY(begin: 0.1),
+                      // ── TIME CONTROL ──
+                      _sectionCard(
+                        title: '⏱️ Time Mode',
+                        child: _buildTimeControlSelector(),
+                      ).animate().fadeIn(delay: 160.ms).slideY(begin: 0.1),
 
-                    const SizedBox(height: 18),
+                      const SizedBox(height: 18),
+                    ] else ...[
+                      // ── DIFFICULTY ──
+                      _sectionCard(
+                        title: '🧠 Difficulty',
+                        child: _buildDifficultySelector(),
+                      ).animate().fadeIn(delay: 100.ms).slideY(begin: 0.1),
+
+                      const SizedBox(height: 18),
+
+                      // ── COLOR ──
+                      _sectionCard(
+                        title: '♟️ Play As',
+                        child: _buildColorSelector(),
+                      ).animate().fadeIn(delay: 200.ms).slideY(begin: 0.1),
+
+                      const SizedBox(height: 18),
+                    ],
 
                     // ── BOARD THEME ──
                     _sectionCard(
@@ -713,11 +746,114 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
     );
   }
 
+  Widget _buildOpponentNameInput() {
+    return TextField(
+      controller: _opponentNameController,
+      maxLength: 24,
+      textInputAction: TextInputAction.done,
+      style: GoogleFonts.fredoka(
+        color: AppTheme.textPrimary,
+        fontSize: 16,
+        fontWeight: FontWeight.w600,
+      ),
+      decoration: InputDecoration(
+        hintText: 'Enter opponent name (default: Black)',
+        hintStyle: GoogleFonts.baloo2(
+          color: AppTheme.textMuted,
+          fontSize: 14,
+        ),
+        prefixIcon: const Icon(Icons.person_outline_rounded,
+            color: AppTheme.accentCyan),
+        filled: true,
+        fillColor: AppTheme.surface.withValues(alpha: 0.5),
+        counterStyle: GoogleFonts.baloo2(color: AppTheme.textMuted),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.1)),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.1)),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: const BorderSide(color: AppTheme.accentCyan, width: 2),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTimeControlSelector() {
+    const options = <(String, int?, int)>[
+      ('No Clock', null, 0),
+      ('3+0', 180, 0),
+      ('5+0', 300, 0),
+      ('10+0', 600, 0),
+      ('10+5', 600, 5),
+      ('15+10', 900, 10),
+      ('30+0', 1800, 0),
+    ];
+
+    return Wrap(
+      spacing: 10,
+      runSpacing: 10,
+      children: options.map((opt) {
+        final label = opt.$1;
+        final seconds = opt.$2;
+        final inc = opt.$3;
+        final selected = _timeControl == seconds && _incrementSeconds == inc;
+        return ChoiceChip(
+          selected: selected,
+          onSelected: (_) {
+            setState(() {
+              _timeControl = seconds;
+              _incrementSeconds = inc;
+            });
+          },
+          label: Text(
+            label,
+            style: GoogleFonts.fredoka(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: selected ? AppTheme.midnight : AppTheme.textPrimary,
+            ),
+          ),
+          selectedColor: AppTheme.accentCyan,
+          backgroundColor: AppTheme.surface.withValues(alpha: 0.7),
+          side: BorderSide(
+            color: selected
+                ? AppTheme.accentCyan
+                : Colors.white.withValues(alpha: 0.08),
+          ),
+        );
+      }).toList(),
+    );
+  }
+
   void _startGame() {
+    if (_isTwoPlayer) {
+      final rawName = _opponentNameController.text.trim();
+      final opponentName = rawName.isNotEmpty ? rawName : 'Black';
+      context.go(
+        '/game/play',
+        extra: GameConfig(
+          mode: GameMode.twoPlayer,
+          playerColor: 'white',
+          opponentName: opponentName,
+          timeControl: _timeControl,
+          incrementSeconds: _incrementSeconds,
+          boardTheme: _boardTheme,
+          pieceShape: _pieceShape,
+          pieceStyle: _pieceStyle,
+          hintsEnabled: true,
+        ),
+      );
+      return;
+    }
+
     final useCustomColors = _playerColor == 'custom';
     final resolvedColor = useCustomColors ? _customStartColor : _playerColor;
 
-    final themeState = context.read<ThemeBloc>().state;
     final settingsState = context.read<SettingsBloc>().state;
 
     final finalLevel = switch (_difficulty) {
@@ -742,14 +878,6 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
           hintsEnabled: true, // simplified configuration
         ));
   }
-
-  int _levelFromDifficulty(AIDifficulty difficulty) => switch (difficulty) {
-        AIDifficulty.basic => 5,
-        AIDifficulty.intermediate => 15,
-        AIDifficulty.advanced => 35,
-        AIDifficulty.impossible => 100,
-        AIDifficulty.aiMode => 100,
-      };
 
   AIDifficulty _difficultyFromLevel(num value) {
     final level = value.round();

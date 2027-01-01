@@ -67,12 +67,16 @@ class UserModel {
       return fallback;
     }
 
+    final rawXp = json['xp'] ??
+        json['total_xp'] ??
+        (json['stats'] is Map ? (json['stats'] as Map)['xp'] : null);
+
     return UserModel(
       id: (json['id'] ?? '').toString(),
       username: (json['username'] ?? 'User').toString(),
       avatarUrl: json['avatar_url'] as String?,
       localAvatar: json['local_avatar'] as String?,
-      xp: parseInt(json['xp']),
+      xp: parseInt(rawXp),
       isOnline: parseBool(json['is_online'], false),
       stats: UserStats.fromJson(json['stats'] as Map<String, dynamic>? ?? {}),
       deviceId: (json['device_id'] ?? '').toString(),

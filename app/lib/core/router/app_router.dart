@@ -156,10 +156,15 @@ class AppRouter {
       GoRoute(
         path: '/game/setup',
         name: 'game_setup',
-        builder: (context, state) => DeferredScreen(
-          loadLibrary: gameplay.loadLibrary,
-          builder: (_) => gameplay.GameSetupScreen(),
-        ),
+        builder: (context, state) {
+          final initialMode = state.extra is GameMode
+              ? state.extra as GameMode
+              : GameMode.singlePlayer;
+          return DeferredScreen(
+            loadLibrary: gameplay.loadLibrary,
+            builder: (_) => gameplay.GameSetupScreen(initialMode: initialMode),
+          );
+        },
       ),
       GoRoute(
         path: '/game/play',

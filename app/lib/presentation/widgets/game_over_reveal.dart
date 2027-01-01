@@ -6,11 +6,15 @@ class GameOverReveal extends StatefulWidget {
   const GameOverReveal({
     super.key,
     required this.showFinalPosition,
+    this.delay = const Duration(milliseconds: 1200),
+    this.introDuration = const Duration(milliseconds: 800),
     this.intro,
     required this.child,
   });
 
   final bool showFinalPosition;
+  final Duration delay;
+  final Duration introDuration;
   final Widget? intro;
   final Widget child;
 
@@ -38,14 +42,14 @@ class _GameOverRevealState extends State<GameOverReveal> {
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || generation != _generation) return;
-      _timer = Timer(const Duration(milliseconds: 1200), () {
+      _timer = Timer(widget.delay, () {
         if (!mounted || generation != _generation) return;
         if (widget.intro == null) {
           setState(() => _ready = true);
           return;
         }
         setState(() => _showIntro = true);
-        _timer = Timer(const Duration(milliseconds: 800), () {
+        _timer = Timer(widget.introDuration, () {
           if (mounted && generation == _generation)
             setState(() => _ready = true);
         });

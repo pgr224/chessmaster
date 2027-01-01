@@ -31,6 +31,7 @@ class GameConfig {
   final String variantId;
   final String? activeGameId;
   final String? tournamentId;
+  final String? opponentName;
   final bool isPuzzleRush;
 
   const GameConfig({
@@ -50,6 +51,7 @@ class GameConfig {
     this.variantId = 'standard',
     this.activeGameId,
     this.tournamentId,
+    this.opponentName,
     this.isPuzzleRush = false,
   });
 

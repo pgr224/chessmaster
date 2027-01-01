@@ -853,7 +853,9 @@ class CoachController {
           final played = scores
               .where((entry) => entry.$1.toAlgebraic() == key.$2)
               .firstOrNull;
-          if (played != null) cpLoss = scores.first.$2 - played.$2;
+          if (played != null) {
+            cpLoss = math.max(0, scores.first.$2 - played.$2);
+          }
         }
       } catch (_) {
         // Keep analysis progressing even if a single engine probe fails.
@@ -866,6 +868,8 @@ class CoachController {
           }
         }
       }
+
+      cpLoss = math.max(0, cpLoss);
 
       if (color == PieceColor.white) {
         whiteTotalCpLoss += cpLoss;

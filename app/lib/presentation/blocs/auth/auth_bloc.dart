@@ -41,7 +41,12 @@ class AuthClearAllDataEvent extends AuthEvent {
   const AuthClearAllDataEvent();
 }
 
-class AuthCheckStatusEvent extends AuthEvent {}
+class AuthCheckStatusEvent extends AuthEvent {
+  final bool refreshFromServer;
+  const AuthCheckStatusEvent({this.refreshFromServer = false});
+  @override
+  List<Object?> get props => [refreshFromServer];
+}
 
 class AuthSilentLoginEvent extends AuthEvent {
   const AuthSilentLoginEvent();
@@ -121,10 +126,19 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     final currentState = state;
     if (currentState is! AuthAuthenticatedState) return;
     try {
-      final user = await _repository.getCurrentUser();
-      if (user != null) {
-        _syncUserAchievements(user);
-        emit(AuthAuthenticatedState(user));
+      final cachedUser = await _repository.getCurrentUser();
+      if (cachedUser != null) {
+        _syncUserAchievements(cachedUser);
+        emit(AuthAuthenticatedState(cachedUser));
+      }
+      if (event.refreshFromServer && !currentState.user.isGuest) {
+        final freshUser = await _repository
+            .getCurrentUser(forceRefresh: true)
+            .timeout(const Duration(seconds: 8), onTimeout: () => null);
+        if (freshUser != null && !emit.isDone) {
+          _syncUserAchievements(freshUser);
+          emit(AuthAuthenticatedState(freshUser));
+        }
       }
     } catch (e) {
       emit(AuthErrorState(e.toString()));
@@ -156,8 +170,9 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     //    is closing, so a late server answer can never override a choice the
     //    user already made.
     try {
+      final refreshFromServer = cachedUser != null && !cachedUser.isGuest;
       final user = await _repository
-          .getCurrentUser()
+          .getCurrentUser(forceRefresh: refreshFromServer)
           .timeout(const Duration(seconds: 8), onTimeout: () => null);
       if (user == null || attempt != _authAttempt || emit.isDone) return;
       _syncUserAchievements(user);

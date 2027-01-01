@@ -503,6 +503,18 @@ class _GameOverOverlayState extends State<GameOverOverlay> {
                             totalMoves:
                                 widget.moveCount ?? widget.evalHistory.length,
                             accuracy: widget.accuracy,
+                            opponentAccuracy:
+                                widget.gameMode == GameMode.twoPlayer
+                                    ? widget.opponentAccuracy
+                                    : null,
+                            playerLabel: widget.gameMode == GameMode.twoPlayer
+                                ? 'White'
+                                : 'Accuracy',
+                            opponentLabel: widget.gameMode == GameMode.twoPlayer
+                                ? (widget.opponentName?.trim().isNotEmpty == true
+                                    ? widget.opponentName!.trim()
+                                    : 'Black')
+                                : null,
                             mistakes: widget.mistakes,
                             blunders: widget.blunders,
                             bestMoves: widget.bestMoves,
@@ -756,7 +768,9 @@ class _GameOverOverlayState extends State<GameOverOverlay> {
     final isTwoPlayer = widget.gameMode == GameMode.twoPlayer;
     final myLabel = isTwoPlayer ? 'White' : 'You';
     final oppLabel = isTwoPlayer
-        ? 'Black'
+        ? (widget.opponentName?.trim().isNotEmpty == true
+            ? widget.opponentName!.trim()
+            : 'Black')
         : (widget.opponentName?.trim().isNotEmpty == true
             ? widget.opponentName!.trim()
             : 'Opponent');

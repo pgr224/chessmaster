@@ -128,12 +128,32 @@ class AuthRepository {
       return getCachedUser();
     }
 
-    // No token or force refresh — try server login
+    // No token or force refresh — sync any pending offline XP first, then try server login
     if (token == null || forceRefresh) {
       final isExplicitLogout = prefs.getBool(_explicitLogoutKey) ?? false;
       if (isExplicitLogout && !forceRefresh) {
         // User explicitly logged out, don't auto-login unless forced
         return null;
+      }
+
+      if (token != null && forceRefresh) {
+        try {
+          await syncPendingProgress();
+        } catch (_) {}
+        final cachedRaw = prefs.getString(_userKey);
+        if (cachedRaw != null) {
+          try {
+            final cachedMap = jsonDecode(cachedRaw) as Map<String, dynamic>;
+            final cachedId = cachedMap['id']?.toString();
+            if (cachedId != null && cachedId.isNotEmpty) {
+              final pending = jsonDecode(
+                  prefs.getString('pending_xp_$cachedId') ?? '[]') as List;
+              if (pending.isNotEmpty) {
+                return UserModel.fromJson(cachedMap);
+              }
+            }
+          } catch (_) {}
+        }
       }
 
       try {
@@ -478,6 +498,9 @@ class AuthRepository {
 
     updatedData['local_avatar'] = localAvatar ?? current['local_avatar'];
     updatedData['is_ghibli'] = isGhibli ?? current['is_ghibli'] ?? false;
+    if (updatedData['xp'] == null && current['xp'] != null) {
+      updatedData['xp'] = current['xp'];
+    }
 
     final updated = UserModel.fromJson(updatedData);
     await prefs.setString(_userKey, jsonEncode(updated.toJson()));

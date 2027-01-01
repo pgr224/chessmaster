@@ -261,20 +261,30 @@ extension _GameScreenOverlays on _GameScreenState {
   }
 
   Widget _buildCheckmateIntroOverlay(GameState state) {
+    final isTwoPlayer = state.mode == GameMode.twoPlayer;
     final didPlayerWin = (state.result == GameResult.whiteWins &&
             state.playerColor == PieceColor.white) ||
         (state.result == GameResult.blackWins &&
             state.playerColor == PieceColor.black);
 
-    final title = state.result == GameResult.draw
-        ? 'GAME OVER'
-        : (didPlayerWin ? 'CHECKMATE!' : 'CHECKMATE!');
+    final title = state.result == GameResult.draw ? 'GAME OVER' : 'CHECKMATE!';
 
+    final winnerName = state.result == GameResult.whiteWins
+        ? 'White'
+        : (state.opponentName?.trim().isNotEmpty == true
+            ? state.opponentName!.trim()
+            : 'Black');
     final subtitle = state.result == GameResult.draw
         ? 'Game finished. Review the final position...'
-        : (didPlayerWin
-            ? 'You delivered checkmate. Review the board...'
-            : 'You are checkmated. Review the board...');
+        : isTwoPlayer
+            ? '$winnerName wins by checkmate. Review the board...'
+            : (didPlayerWin
+                ? 'You delivered checkmate. Review the board...'
+                : 'You are checkmated. Review the board...');
+
+    final accentColor = isTwoPlayer
+        ? AppTheme.goldPrimary
+        : (didPlayerWin ? AppTheme.goldPrimary : AppTheme.accentRed);
 
     return Positioned(
       top: 96,
@@ -290,9 +300,7 @@ extension _GameScreenOverlays on _GameScreenState {
               color: AppTheme.midnight.withValues(alpha: 0.9),
               borderRadius: BorderRadius.circular(18),
               border: Border.all(
-                color: didPlayerWin
-                    ? AppTheme.goldPrimary.withValues(alpha: 0.7)
-                    : AppTheme.accentRed.withValues(alpha: 0.7),
+                color: accentColor.withValues(alpha: 0.7),
                 width: 2,
               ),
               boxShadow: [
@@ -309,9 +317,7 @@ extension _GameScreenOverlays on _GameScreenState {
                 Text(
                   title,
                   style: GoogleFonts.fredoka(
-                    color: didPlayerWin
-                        ? AppTheme.goldPrimary
-                        : AppTheme.accentRed,
+                    color: accentColor,
                     fontSize: 23,
                     fontWeight: FontWeight.w900,
                     letterSpacing: 1.6,

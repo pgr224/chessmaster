@@ -10,6 +10,9 @@ class PostGameAnalysisChart extends StatelessWidget {
       evalHistory; // eval scores per move (positive = white advantage)
   final int totalMoves;
   final double accuracy;
+  final double? opponentAccuracy;
+  final String playerLabel;
+  final String? opponentLabel;
   final int mistakes;
   final int blunders;
   final int bestMoves;
@@ -19,6 +22,9 @@ class PostGameAnalysisChart extends StatelessWidget {
     required this.evalHistory,
     required this.totalMoves,
     this.accuracy = 0.0,
+    this.opponentAccuracy,
+    this.playerLabel = 'Accuracy',
+    this.opponentLabel,
     this.mistakes = 0,
     this.blunders = 0,
     this.bestMoves = 0,
@@ -82,8 +88,13 @@ class PostGameAnalysisChart extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
-              _miniStat('Accuracy', '${accuracy.toStringAsFixed(1)}%',
+              _miniStat(playerLabel, '${accuracy.toStringAsFixed(1)}%',
                   AppTheme.accentCyan),
+              if (opponentAccuracy != null)
+                _miniStat(
+                    opponentLabel ?? 'Black',
+                    '${opponentAccuracy!.toStringAsFixed(1)}%',
+                    AppTheme.goldPrimary),
               _miniStat('Best', '$bestMoves', AppTheme.goldPrimary),
               _miniStat('Mistakes', '$mistakes', AppTheme.lavender),
               _miniStat('Blunders', '$blunders', AppTheme.accentRed),

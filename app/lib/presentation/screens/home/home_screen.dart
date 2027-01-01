@@ -36,6 +36,12 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _checkActiveGame();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      context
+          .read<AuthBloc>()
+          .add(const AuthCheckStatusEvent(refreshFromServer: true));
+    });
   }
 
   Future<void> _checkActiveGame() async {
@@ -118,9 +124,8 @@ class _HomeScreenState extends State<HomeScreen> {
                             colors: [Color(0xFF6BCB77), Color(0xFF4ECDC4)],
                           ),
                           shadowColor: const Color(0xFF6BCB77),
-                          onTap: () => context.go('/game/play',
-                              extra:
-                                  const GameConfig(mode: GameMode.twoPlayer)),
+                          onTap: () => context.push('/game/setup',
+                              extra: GameMode.twoPlayer),
                           delay: 80,
                         ),
                         _buildModeCard(

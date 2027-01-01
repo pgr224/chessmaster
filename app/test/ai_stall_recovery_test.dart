@@ -285,9 +285,7 @@ void main() {
     expect(bloc.state.isAIThinking, true);
     expect(engine.selected, AIDifficulty.advanced);
   });
-  test(
-      'a late coach result follows the original move without delaying the reply',
-      () async {
+  test('the coach result lands before the delayed AI reply', () async {
     final feedback = Completer<CoachFeedback>();
     when(() => coach.evaluateMove(
             engineBeforeMove: any(named: 'engineBeforeMove'),
@@ -298,13 +296,18 @@ void main() {
     bloc.add(const GameUpdateCoachSettingsEvent(
         CoachSettings(enableRealTimeCoaching: true)));
     await Future<void>.delayed(const Duration(milliseconds: 10));
-    await humanMove().timeout(const Duration(milliseconds: 1500));
+    // The human move is recorded, but the reply waits for the analysis so a
+    // blunder popup can appear first.
+    final moved = bloc.stream.firstWhere((s) => s.moveHistory.length == 1);
+    bloc.add(
+        GameMakeMoveEvent(Square.fromString('e2'), Square.fromString('e4')));
+    await moved;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(engine.requests, isEmpty);
+    expect(bloc.state.isAIThinking, false);
     expect(engine.selected, AIDifficulty.advanced);
     expect(engine.level, 67);
-    expect(bloc.state.isAIThinking, true);
-    final reply = bloc.stream.firstWhere((s) => s.moveHistory.length == 2);
-    engine.requests.first.complete('e7e5');
-    await reply;
+    // The late coach result attaches to the original move and shows feedback.
     final analyzed =
         bloc.stream.firstWhere((s) => s.moveAnalysisByIndex.isNotEmpty);
     feedback.complete(CoachFeedback(
@@ -314,9 +317,16 @@ void main() {
         timestamp: DateTime.now()));
     final result = await analyzed.timeout(const Duration(seconds: 2));
     expect(result.moveAnalysisByIndex.keys, [0]);
-    expect(result.coachFeedback, isNull);
+    expect(result.coachFeedback, isNotNull);
+    expect(result.showMiniLesson, isFalse);
     expect(result.accuracy, 77);
     expect(result.mistakes, 1);
+    // Only after the analysis settles is the reply dispatched.
+    await waitRequests(1);
+    expect(bloc.state.isAIThinking, true);
+    final reply = bloc.stream.firstWhere((s) => s.moveHistory.length == 2);
+    engine.requests.first.complete('e7e5');
+    await reply;
     final undone = bloc.stream.firstWhere((s) => s.moveHistory.isEmpty);
     bloc.add(GameUndoEvent());
     final reset = await undone.timeout(const Duration(seconds: 2));
