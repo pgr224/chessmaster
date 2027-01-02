@@ -3,7 +3,7 @@ import { StatsService } from './services/stats_service'
 import { PushService } from './services/push_service'
 import type { Env } from './index'
 
-type Receipt = { xpDeltas: Record<string,number>; eloDeltas: Record<string,number> }
+type Receipt = { xpDeltas: Record<string,number>; eloDeltas: Record<string,number>; ratings?: Record<string,number> }
 type RematchReady = {gameId:string;whiteId:string;blackId:string;timeControl:string}
 /** One authoritative, durable session per reserved game. */
 export class GameRoom {
@@ -113,20 +113,19 @@ export class GameRoom {
   if(!this.session||this.receipt||this.session.data.status!=='finished')return
   const s=this.session,d=s.data,cancelled=d.reason==='opponent_no_show'
   await this.env.DB.prepare(`UPDATE games SET status=?,result=?,termination=?,pgn=?,final_fen=?,move_count=?,white_time_left=?,black_time_left=?,completed_at=datetime('now'),updated_at=datetime('now') WHERE id=?`).bind(cancelled?'abandoned':'completed',cancelled?null:d.result,d.reason,s.chess.pgn(),s.chess.fen(),d.moves.length,Math.round(d.whiteTime*1000),Math.round(d.blackTime*1000),d.gameId).run()
-  const receipt:Receipt={xpDeltas:{},eloDeltas:{}}
+  const receipt={xpDeltas:{},eloDeltas:{},ratings:{}} as Required<Receipt>
   for(const [color,userId]of [['white',d.whiteId],['black',d.blackId]]as const){
    const outcome=d.result==='draw'?'draw':d.result===color?'win':'loss'
-   const before=await this.env.DB.prepare('SELECT elo_rating FROM user_stats WHERE user_id=?').bind(userId).first<{elo_rating:number}>()
    receipt.xpDeltas[userId]=cancelled?0:await StatsService.updateAll(this.env.DB,{userId,gameId:d.gameId,mode:d.mode??'multiplayer',outcome,penalty:d.penalties[userId]??0})
-   const after=await this.env.DB.prepare('SELECT elo_rating FROM user_stats WHERE user_id=?').bind(userId).first<{elo_rating:number}>()
-   const scoring=cancelled?null:await this.env.DB.prepare('SELECT elo_delta FROM scoring_events WHERE user_id=? AND event_id=?').bind(userId,`game:${d.gameId}:result`).first<{elo_delta:number}>()
+   const scoring=cancelled?null:await this.env.DB.prepare('SELECT elo_delta,elo_after FROM scoring_events WHERE user_id=? AND event_id=?').bind(userId,`game:${d.gameId}:result`).first<{elo_delta:number;elo_after:number}>()
+   if(scoring)receipt.ratings[userId]=scoring.elo_after
    receipt.eloDeltas[userId]=scoring?.elo_delta??0
   }
   await this.env.DB.prepare("UPDATE challenges SET status='completed',updated_at=datetime('now') WHERE game_id=? AND status='accepted'").bind(d.gameId).run()
   if(d.tournamentId){const stub=this.env.TOURNAMENT_ROOM.get(this.env.TOURNAMENT_ROOM.idFromName(d.tournamentId));const response=await stub.fetch(new Request('https://tournament/match-result',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({gameId:d.gameId,result:d.result,reason:d.reason,whiteId:d.whiteId,blackId:d.blackId,...receipt})}));if(!response.ok)throw new Error('Tournament result delivery failed')}
   this.receipt=receipt;await this.state.storage.put('receipt',receipt);await this.persist()
  }
- private sendResult(ws:WebSocket,userId:string){const s=this.session!;this.send(ws,'GAME_OVER',{...s.publicState(),xpDelta:this.receipt?.xpDeltas[userId]??0,eloDelta:this.receipt?.eloDeltas[userId]??0,settlementPending:!this.receipt})}
+ private sendResult(ws:WebSocket,userId:string){const s=this.session!;this.send(ws,'GAME_OVER',{...s.publicState(),xpDelta:this.receipt?.xpDeltas[userId]??0,eloRating:this.receipt?.ratings?.[userId],eloDelta:this.receipt?.eloDeltas[userId]??0,settlementPending:!this.receipt})}
  private broadcastResults(){for(const ws of this.state.getWebSockets()){const meta=ws.deserializeAttachment() as {userId:string};this.sendResult(ws,meta.userId)}}
  private send(ws:WebSocket,type:string,data:unknown){try{ws.send(JSON.stringify({type,data}))}catch{}}
  private broadcast(type:string,data:unknown,skip?:string){for(const ws of this.state.getWebSockets()){if((ws.deserializeAttachment()as{userId:string}).userId!==skip)this.send(ws,type,data)}}

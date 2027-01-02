@@ -84,6 +84,70 @@ void main() {
     expect(bloc.state.connectionError, isNull);
   });
 
+  test('late inbox sync and sender cancellation update the live request list',
+      () async {
+    when(() => service.lobbyUpdates).thenAnswer((_) => messages.stream);
+    when(() => service.isLobbyConnected).thenReturn(true);
+    when(() => service.connectLobby('me', 'Player', rating: 0))
+        .thenAnswer((_) async {});
+    bloc.add(const MpConnectLobbyEvent('me', 'Player'));
+    await settle();
+    messages.add({
+      'type': 'PENDING_CHALLENGES_SYNC',
+      'data': {
+        'requests': [
+          {
+            'requestId': 'r1',
+            'playerId': 'other',
+            'isIncoming': true,
+            'status': 'pending'
+          }
+        ]
+      }
+    });
+    await settle();
+    expect(bloc.state.incomingChallenges.single.status, 'pending');
+    messages.add({
+      'type': 'CHALLENGE_CANCELLED',
+      'data': {'requestId': 'r1'}
+    });
+    await settle();
+    expect(bloc.state.incomingChallenges.single.status, 'cancelled');
+    messages.add({
+      'type': 'PENDING_CHALLENGES_SYNC',
+      'data': {'requests': []}
+    });
+    await settle();
+    expect(bloc.state.incomingChallenges, isEmpty);
+  });
+
+  test(
+      'search is single, rejoins on reconnect and ignores a late cancel after pairing',
+      () async {
+    when(() => service.isLobbyConnected).thenReturn(true);
+    bloc.add(const MpLobbyConnectionEvent(true, false));
+    await settle();
+    bloc.add(const MpChangeSelectedTimeEvent('3+2'));
+    bloc.add(const MpChangeSelectedTimeEvent('1/4+0'));
+    bloc.add(MpStartMatchmakingEvent());
+    bloc.add(MpStartMatchmakingEvent());
+    await settle();
+    expect(bloc.state.status, MultiplayerStatus.matchmaking);
+    verify(() => service.findMatch(timeControl: '3+2')).called(1);
+    bloc.add(const MpLobbyConnectionEvent(false, true));
+    bloc.add(const MpLobbyConnectionEvent(true, false));
+    await settle();
+    verify(() => service.findMatch(timeControl: '3+2')).called(1);
+    bloc.add(MpCancelMatchmakingEvent());
+    await settle();
+    expect(bloc.state.status, MultiplayerStatus.inLobby);
+    verify(() => service.cancelFindMatch()).called(1);
+    await game();
+    bloc.add(MpCancelMatchmakingEvent());
+    await settle();
+    expect(bloc.state.status, MultiplayerStatus.inGame);
+  });
+
   test('game over carries the final server position, including on reconnect',
       () async {
     await game();
@@ -97,12 +161,16 @@ void main() {
       ],
       'xpDelta': 10,
       'eloDelta': 3,
+      'eloRating': 1543,
     };
     messages.add({'type': 'GAME_OVER', 'data': snapshot});
     await settle();
     expect(bloc.state.serverPosition, snapshot);
     expect(bloc.state.status, MultiplayerStatus.gameOver);
     expect(bloc.state.eloChange, 3);
+    expect(bloc.state.settledElo, 1543);
+    verify(() => auth.add(const AuthCheckStatusEvent(refreshFromServer: true)))
+        .called(1);
 
     messages.add({
       'type': 'GAME_OVER',
@@ -117,6 +185,7 @@ void main() {
     await settle();
     expect(bloc.state.serverPosition, snapshot);
     expect(bloc.state.eloChange, 3);
+    expect(bloc.state.settledElo, 1543);
   });
 
   test(

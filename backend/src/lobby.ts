@@ -8,6 +8,7 @@ export interface LobbyPlayer {
   id: string
   name: string
   rating: number
+  search?: { timeControl: string; joinedAt: number; ready: boolean }
   status: 'idle' | 'searching' | 'in_game' | 'tournament' | 'offline_game'
 }
 
@@ -41,7 +42,6 @@ interface XpTransferNotification {
 export class Lobby implements DurableObject {
   private state: DurableObjectState
   private env: Env
-  private matchmaker: Matchmaker = new Matchmaker()
 
   constructor(state: DurableObjectState, env: Env) {
     this.state = state
@@ -160,11 +160,12 @@ export class Lobby implements DurableObject {
       
       switch (msg.type) {
         case 'PRESENCE_UPDATE': {
-          meta.status = this.normalizePresence(msg.status)
+          const status = this.normalizePresence(msg.status)
+          // FIND_MATCH owns queue entry. A late presence packet cannot requeue a paired player.
+          if (status === 'searching') break
+          meta.status = status
+          delete meta.search
           ws.serializeAttachment(meta)
-          if (meta.status !== 'searching') {
-            this.matchmaker.remove(meta.id)
-          }
           this.broadcastUpdate()
           break
         }
@@ -174,24 +175,32 @@ export class Lobby implements DurableObject {
             typeof msg.timeControl === 'string' && msg.timeControl.length > 0
               ? normalizeTimeControl(msg.timeControl)
               : DEFAULT_TIME_CONTROL
+          if (meta.status === 'in_game' || meta.search) break
           meta.status = 'searching'
+          meta.search = { timeControl: requestedTimeControl, joinedAt: Date.now(), ready: false }
           ws.serializeAttachment(meta)
-          
-          this.matchmaker.add({
-            id: meta.id,
-            username: meta.name,
-            rating: meta.rating,
-            timeControl: requestedTimeControl,
-            joinedAt: Date.now(),
-            socket: ws
-          })
+          // A lobby connection can span multiple completed games.
+          let currentRating = meta.rating
+          try {
+            const row = await this.env.DB.prepare('SELECT elo_rating FROM user_stats WHERE user_id=?')
+              .bind(meta.id).first<{elo_rating:number}>()
+            currentRating = row?.elo_rating ?? 0
+          } catch (error) {
+            console.warn('Using last known lobby rating', error)
+          }
+          const latest = ws.deserializeAttachment() as LobbyPlayer
+          if (!latest.search || latest.search.joinedAt !== meta.search.joinedAt) break
+          latest.rating = currentRating
+          latest.search.ready = true
+          ws.serializeAttachment(latest)
           await this.checkMatches()
           break
 
         case 'CANCEL_FIND_MATCH':
+          if (!meta.search) break
           meta.status = 'idle'
+          delete meta.search
           ws.serializeAttachment(meta)
-          this.matchmaker.remove(meta.id)
           this.broadcastUpdate()
           break
 
@@ -326,10 +335,8 @@ export class Lobby implements DurableObject {
         }
 
         case 'CHALLENGE_ACCEPTED': {
-          const challengerId = typeof msg.challengerId === 'string' ? msg.challengerId : ''
           const requestId = typeof msg.requestId === 'string' ? msg.requestId : ''
           const sockets = this.state.getWebSockets()
-          const challenger = sockets.find(s => (s.deserializeAttachment() as LobbyPlayer)?.id === challengerId)
           if (!requestId) {
             ws.send(JSON.stringify({
               type: 'CHALLENGE_CANCELLED',
@@ -353,7 +360,32 @@ export class Lobby implements DurableObject {
           }
 
           const gameId = crypto.randomUUID()
-          if(!await this.acceptChallengeRecord(challenge, gameId)){ws.send(JSON.stringify({type:'CHALLENGE_EXPIRED',data:{requestId,message:'This challenge has already been processed.'}}));break}
+          const challenger = sockets.find(s => (s.deserializeAttachment() as LobbyPlayer)?.id === challenge.challenger_id)
+          const sender = challenger?.deserializeAttachment() as LobbyPlayer | undefined
+          const recipient = ws.deserializeAttachment() as LobbyPlayer
+          if (recipient.status === 'in_game' || sender?.status === 'in_game' || sender?.search || recipient.search) {
+            ws.send(JSON.stringify({type:'CHALLENGE_BUSY',data:{requestId,message:'A player is already playing or searching. Try again later.'}}))
+            await this.sendPendingChallenges(ws,meta.id)
+            break
+          }
+
+          // Reserve both players before awaiting D1. A simultaneous queue
+          // search must not create another game for either participant.
+          ws.serializeAttachment({...recipient, status:'in_game'})
+          if (sender) challenger?.serializeAttachment({...sender, status:'in_game'})
+          let accepted = false
+          try {
+            accepted = await this.acceptChallengeRecord(challenge, gameId)
+          } finally {
+            if (!accepted) {
+              ws.serializeAttachment(recipient)
+              if (sender) challenger?.serializeAttachment(sender)
+            }
+          }
+          if (!accepted) {
+            ws.send(JSON.stringify({type:'CHALLENGE_EXPIRED',data:{requestId,message:'This challenge has already been processed.'}}))
+            break
+          }
 
           const challengerName =
             (challenger?.deserializeAttachment() as LobbyPlayer | undefined)?.name ??
@@ -396,49 +428,33 @@ export class Lobby implements DurableObject {
             }, this.env, challenge.mode === 'tournament' ? 'tournaments' : 'challenges')
           }
 
-          meta.status = 'in_game'
-          ws.serializeAttachment(meta)
-          if (challenger) {
-            const challengerMeta = challenger.deserializeAttachment() as LobbyPlayer | undefined
-            if (challengerMeta) {
-              challengerMeta.status = 'in_game'
-              challenger.serializeAttachment(challengerMeta)
-            }
-          }
           this.broadcastUpdate()
           break
         }
 
         case 'CHALLENGE_DECLINED': {
-          const challengerId = typeof msg.challengerId === 'string' ? msg.challengerId : ''
           const requestId = typeof msg.requestId === 'string' ? msg.requestId : ''
           if (!requestId) {
             break
           }
-          const didDecline = await this.declineChallengeRecord(requestId, meta.id)
-          if (!didDecline) {
-            ws.send(JSON.stringify({
-              type: 'CHALLENGE_EXPIRED',
-              data: {
-                requestId,
-                message: 'This request has already been processed.',
-              },
-            }))
+          const resolved = await this.env.DB.prepare(`
+            UPDATE challenges
+               SET status = CASE WHEN challenger_id = ? THEN 'cancelled' ELSE 'declined' END,
+                   updated_at = datetime('now')
+             WHERE id = ? AND (challenger_id = ? OR challenged_id = ?) AND status = 'pending'
+             RETURNING challenger_id, challenged_id, status
+          `).bind(meta.id,requestId,meta.id,meta.id).first<{challenger_id:string;challenged_id:string;status:string}>()
+          if (!resolved) {
+            ws.send(JSON.stringify({type:'CHALLENGE_EXPIRED',data:{requestId,message:'This request has already been processed.'}}))
             break
           }
-
-          const sockets = this.state.getWebSockets()
-          const challenger = sockets.find(s => (s.deserializeAttachment() as LobbyPlayer)?.id === challengerId)
-          const declinePayload = JSON.stringify({
-            type: 'CHALLENGE_DECLINED',
-            data: {
-              requestId,
-              challengerId,
-              message: `${meta.name} declined your request.`,
-            },
-          })
-          if (challenger) {
-            challenger.send(declinePayload)
+          const cancelled = resolved.status === 'cancelled'
+          const other = cancelled ? resolved.challenged_id : resolved.challenger_id
+          for (const peer of this.state.getWebSockets(other)) {
+            peer.send(JSON.stringify({
+              type: cancelled ? 'CHALLENGE_CANCELLED' : 'CHALLENGE_DECLINED',
+              data: {requestId, message: cancelled ? `${meta.name} cancelled the request.` : `${meta.name} declined your request.`},
+            }))
           }
           break
         }
@@ -493,10 +509,6 @@ export class Lobby implements DurableObject {
   }
 
   async webSocketClose(ws: WebSocket) {
-    const meta = ws.deserializeAttachment() as LobbyPlayer
-    if (meta) {
-      this.matchmaker.remove(meta.id)
-    }
     this.broadcastUpdate()
   }
 
@@ -504,11 +516,44 @@ export class Lobby implements DurableObject {
     await this.webSocketClose(ws)
   }
 
+  async alarm() {
+    await this.checkMatches()
+  }
+
   private async checkMatches() {
-    const matches = this.matchmaker.findMatches()
+    // Socket attachments survive Durable Object hibernation. Reserve both
+    // sockets synchronously before awaiting storage, including on alarm wake.
+    const queue = new Matchmaker()
+    for (const socket of this.state.getWebSockets()) {
+      const player = socket.deserializeAttachment() as LobbyPlayer
+      if (socket.readyState !== 1 || !player?.search?.ready || player.status !== 'searching') continue
+      queue.add({ id: player.id, username: player.name, rating: player.rating, ...player.search, socket })
+    }
+    const matches = queue.findMatches()
+    for (const pair of matches) {
+      for (const {socket} of pair) {
+        const player = socket.deserializeAttachment() as LobbyPlayer
+        delete player.search
+        player.status = 'in_game'
+        socket.serializeAttachment(player)
+      }
+    }
+    const next = queue.nextCheck()
+    if (next !== null) await this.state.storage.setAlarm(next)
     for (const [p1, p2] of matches) {
       const gameId = crypto.randomUUID()
-      await this.env.DB.prepare("INSERT INTO games(id,white_user_id,black_user_id,mode,time_control) VALUES(?,?,?,'multiplayer',?)").bind(gameId,p1.id,p2.id,p1.timeControl).run()
+      try {
+        await this.env.DB.prepare("INSERT INTO games(id,white_user_id,black_user_id,mode,time_control) VALUES(?,?,?,'multiplayer',?)").bind(gameId,p1.id,p2.id,p1.timeControl).run()
+      } catch (error) {
+        console.error('Match creation failed', error)
+        for (const {socket} of [p1,p2]) {
+          const player = socket.deserializeAttachment() as LobbyPlayer
+          player.status = 'idle'
+          socket.serializeAttachment(player)
+          if (socket.readyState === 1) socket.send(JSON.stringify({type:'MATCH_FAILED'}))
+        }
+        continue
+      }
       const payload = (color: 'white' | 'black', opponent: QueuedPlayer) => JSON.stringify({
         type: 'MATCH_FOUND',
         data: {
@@ -520,20 +565,8 @@ export class Lobby implements DurableObject {
         }
       })
 
-      p1.socket.send(payload('white', p2))
-      p2.socket.send(payload('black', p1))
-
-      // Update metadata to in_game
-      const meta1 = p1.socket.deserializeAttachment() as LobbyPlayer
-      if (meta1) {
-        meta1.status = 'in_game'
-        p1.socket.serializeAttachment(meta1)
-      }
-      const meta2 = p2.socket.deserializeAttachment() as LobbyPlayer
-      if (meta2) {
-        meta2.status = 'in_game'
-        p2.socket.serializeAttachment(meta2)
-      }
+      if (p1.socket.readyState === 1) p1.socket.send(payload('white', p2))
+      if (p2.socket.readyState === 1) p2.socket.send(payload('black', p1))
     }
     this.broadcastUpdate()
   }
@@ -545,7 +578,7 @@ export class Lobby implements DurableObject {
     const seen = new Set<string>()
     for (const ws of sockets) {
       const meta = ws.deserializeAttachment() as LobbyPlayer
-      if (meta && !seen.has(meta.id)) {
+      if (ws.readyState === 1 && meta && !seen.has(meta.id)) {
         seen.add(meta.id)
         allPlayers.push(meta)
       }
@@ -561,9 +594,9 @@ export class Lobby implements DurableObject {
           type: 'LOBBY_UPDATE',
           data: {
             onlinePlayers: visiblePlayers.length,
-            searchingPlayers: this.matchmaker.getQueueCount(),
+            searchingPlayers: visiblePlayers.filter(p => p.status === 'searching').length,
             players: visiblePlayers.map((player) => ({
-              ...player,
+              id: player.id, name: player.name, rating: player.rating, status: player.status,
               presence: this.mapPresence(player.status),
               flair: this.buildFlair(player.status),
             }))
@@ -678,10 +711,6 @@ export class Lobby implements DurableObject {
       .bind(userId, userId)
       .all<StoredChallengeRow & { challenger_name: string, challenged_name: string, status: string }>()
 
-    if (!results.length) {
-      return
-    }
-
     ws.send(JSON.stringify({
       type: 'PENDING_CHALLENGES_SYNC',
       data: {
@@ -728,17 +757,5 @@ export class Lobby implements DurableObject {
     }
 
     return acceptChallenge(this.env.DB,challenge.id,challenge.challenged_id,gameId,whiteId,blackId)
-  }
-
-  private async declineChallengeRecord(requestId: string, challengedUserId: string) {
-    const result = await this.env.DB.prepare(
-      `UPDATE challenges
-       SET status = 'declined', updated_at = datetime('now')
-       WHERE id = ? AND challenged_id = ? AND status = 'pending'`
-    )
-      .bind(requestId, challengedUserId)
-      .run()
-
-    return (result.meta?.changes ?? 0) > 0
   }
 }

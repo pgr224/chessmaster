@@ -1,162 +1,90 @@
 import { Hono } from 'hono'
 import type { Env } from '../index'
+import type { AppVariables } from '../auth_utils'
 import { authMiddleware } from '../middleware/auth'
-import { normalizeLeaderboardSortType } from './leaderboard.rank-utils'
+import { normalizeLeaderboardSortType, type LeaderboardSortType } from './leaderboard.rank-utils'
 
-const leaderboard = new Hono<{ Bindings: Env }>()
+const leaderboard = new Hono<{ Bindings: Env; Variables: AppVariables }>()
 leaderboard.use('/rank/*', authMiddleware)
 
-// ────────────────────────────────────────
-// GLOBAL LEADERBOARD
-// ────────────────────────────────────────
+// Both endpoints rank the entire eligible population before filtering or
+// limiting. The id stabilizes pagination only, so equal Elo and XP share rank.
+function standings(type: LeaderboardSortType) {
+  const column = { elo: 'elo_rating', wins: 'wins', streak: 'longest_streak', xp: 'xp' }[type]
+  const games = type === 'elo' ? 'online_games' : 'games_played'
+  return `
+    WITH players AS (
+      SELECT u.id, u.username, u.avatar_url, u.xp, u.is_online,
+             COALESCE(s.wins,0) AS wins, COALESCE(s.losses,0) AS losses,
+             COALESCE(s.draws,0) AS draws, COALESCE(s.games_played,0) AS games_played,
+             COALESCE(s.longest_streak,0) AS longest_streak, COALESCE(s.elo_rating,0) AS elo_rating,
+             COALESCE(s.multiplayer_games,0) + COALESCE(s.tournament_games,0) AS online_games,
+             COALESCE(s.multiplayer_wins,0) + COALESCE(s.tournament_wins,0) AS online_wins,
+             COALESCE(ROUND(s.wins * 100.0 / NULLIF(s.games_played,0),1),0) AS win_rate
+      FROM users u LEFT JOIN user_stats s ON u.id = s.user_id
+      WHERE u.id NOT GLOB 'guest_*'
+    ), ranked AS (
+      SELECT *, RANK() OVER (ORDER BY ${column} DESC, xp DESC) AS rank
+      FROM players WHERE ${games} > 0
+    )`
+}
+
 leaderboard.get('/', async (c) => {
-  const limit = Math.min(parseInt(c.req.query('limit') ?? '50'), 100)
+  const requested = Number(c.req.query('limit') ?? 50)
+  const limit = Number.isInteger(requested) ? Math.min(100, Math.max(1, requested)) : 50
   const type = normalizeLeaderboardSortType(c.req.query('type'))
-
   try {
-    const rows = await c.env.DB.prepare(`
-      SELECT 
-        id,username,avatar_url,xp,is_online,wins,losses,draws,games_played,longest_streak,elo_rating,win_rate,
-        CASE
-          WHEN games_played < 1 THEN 0
-          ELSE RANK() OVER (
-            ORDER BY 
-              CASE WHEN games_played >= 1 THEN 0 ELSE 1 END,
-              CASE 
-                WHEN ? = 'wins' THEN wins
-                WHEN ? = 'streak' THEN longest_streak
-                WHEN ? = 'elo' THEN elo_rating
-                ELSE xp 
-              END DESC,
-              xp DESC 
-          ) 
-        END as rank
-      FROM unified_player_scoring
-      WHERE id NOT GLOB 'guest_*'
-      ORDER BY 
-        CASE WHEN games_played >= 1 THEN 0 ELSE 1 END,
-        CASE 
-          WHEN ? = 'wins' THEN wins
-          WHEN ? = 'streak' THEN longest_streak
-          WHEN ? = 'elo' THEN elo_rating
-          ELSE xp 
-        END DESC,
-        xp DESC
-      LIMIT ?
-    `).bind(type, type, type, type, type, type, limit).all()
-
-    const hunters=await c.env.DB.prepare("SELECT DISTINCT user_id FROM bounty_awards WHERE datetime(expires_at)>datetime('now')").all<{user_id:string}>()
-    const hunterIds=new Set(hunters.results.map(row=>row.user_id))
-    return c.json({ leaderboard: rows.results.map(row=>({...row,is_bounty_hunter:hunterIds.has(row.id as string)})) })
-  } catch (err) {
-    console.error('Leaderboard primary query failed, falling back:', err)
+    const rows = await c.env.DB.prepare(`${standings(type)}
+      SELECT * FROM ranked ORDER BY rank, id LIMIT ?`).bind(limit).all()
+    const hunters = new Set<string>()
     try {
-      const fallback = await c.env.DB.prepare(`
-        SELECT u.id, u.username, u.avatar_url, u.xp, u.is_online,
-               0 as wins,
-               0 as losses,
-               0 as draws,
-               0 as games_played,
-               0 as longest_streak,
-               1200 as elo_rating,
-               0 as win_rate,
-               RANK() OVER (ORDER BY u.xp DESC) as rank
-        FROM users u
-        WHERE u.id NOT GLOB 'guest_*'
-        ORDER BY u.xp DESC
-        LIMIT ?
-      `).bind(limit).all()
-
-      return c.json({ leaderboard: fallback.results })
-    } catch (fallbackErr) {
-      console.error('Leaderboard fallback query failed:', fallbackErr)
-      return c.json({ leaderboard: [] })
+      const awards = await c.env.DB.prepare(
+        "SELECT DISTINCT user_id FROM bounty_awards WHERE datetime(expires_at)>datetime('now')"
+      ).all<{user_id: string}>()
+      for (const award of awards.results) hunters.add(award.user_id)
+    } catch (error) {
+      console.warn('Bounty badges unavailable', error)
     }
+    return c.json({ leaderboard: rows.results.map(row => ({
+      ...row, is_bounty_hunter: hunters.has(row.id as string),
+    })) })
+  } catch (error) {
+    console.error('Leaderboard unavailable', error)
+    return c.json({ error: 'Leaderboard unavailable' }, 503)
   }
 })
 
-// ────────────────────────────────────────
-// USER'S RANK
-// ────────────────────────────────────────
 leaderboard.get('/rank/:userId', async (c) => {
   const userId = c.req.param('userId')
   const type = normalizeLeaderboardSortType(c.req.query('type'))
-
   try {
-    // 1. Get the user's primary stats
-    const me = await c.env.DB.prepare(`
-      SELECT u.id, u.xp,
-             COALESCE(s.wins, 0) as wins,
-             COALESCE(s.losses, 0) as losses,
-             COALESCE(s.games_played, 0) as games_played,
-             COALESCE(s.elo_rating, 0) as elo_rating,
-             COALESCE(s.longest_streak, 0) as longest_streak
-      FROM users u
-      LEFT JOIN user_stats s ON u.id = s.user_id
-      WHERE u.id = ?
-    `).bind(userId).first<{
-      id: string; xp: number; wins: number; losses: number; 
-      games_played: number; elo_rating: number; longest_streak: number;
-    }>()
+    const me = await c.env.DB.prepare(`${standings(type)}
+      SELECT p.*, COALESCE(r.rank,0) AS rank
+      FROM players p LEFT JOIN ranked r ON r.id=p.id WHERE p.id=?`).bind(userId).first()
+    const stats = me ?? { id: userId, rank: 0, xp: 0, wins: 0, losses: 0, games_played: 0,
+      online_games: 0, online_wins: 0, elo_rating: 0, win_rate: 0 }
+    if (type !== 'elo' || c.get('user').sub !== userId) return c.json(stats)
 
-    if (!me) {
-      return c.json({ rank: 0, xp: 0, wins: 0, losses: 0, games_played: 0, win_rate: 0 })
+    // Only the signed-in player sees their recent form and daily goal.
+    try {
+      const recent = await c.env.DB.prepare(`
+        SELECT CASE WHEN result='draw' THEN 'D'
+                    WHEN (result='white' AND white_user_id=?) OR (result='black' AND black_user_id=?) THEN 'W'
+                    ELSE 'L' END AS outcome, date(completed_at)=date('now') AS today
+        FROM games
+        WHERE (white_user_id=? OR black_user_id=?) AND mode IN ('multiplayer','tournament')
+          AND status='completed' AND result IS NOT NULL AND rated=1
+        ORDER BY completed_at DESC, id DESC LIMIT 5
+      `).bind(userId,userId,userId,userId).all<{outcome:string; today:number}>()
+      return c.json({ ...stats, recent_form: recent.results.map(row => row.outcome),
+        daily_progress: Math.min(3, recent.results.filter(row => row.today).length) })
+    } catch (error) {
+      console.warn('Recent results unavailable', error)
+      return c.json(stats)
     }
-
-    // Ineligible players (0 games) are rank 0
-    if (me.games_played < 1) {
-      return c.json({
-        id: me.id, rank: 0, xp: me.xp, wins: me.wins, losses: me.losses, 
-        games_played: me.games_played, win_rate: 0
-      })
-    }
-
-    // 2. Identify what column we are ranking by
-    let sortValue: number
-    let sqlCondition: string
-    if (type === 'wins') {
-      sortValue = me.wins
-      sqlCondition = 'COALESCE(s.wins, 0) > ? OR (COALESCE(s.wins, 0) = ? AND u.xp > ?)'
-    } else if (type === 'streak') {
-      sortValue = me.longest_streak
-      sqlCondition = 'COALESCE(s.longest_streak, 0) > ? OR (COALESCE(s.longest_streak, 0) = ? AND u.xp > ?)'
-    } else if (type === 'elo') {
-      sortValue = me.elo_rating
-      sqlCondition = 'COALESCE(s.elo_rating, 0) > ? OR (COALESCE(s.elo_rating, 0) = ? AND u.xp > ?)'
-    } else {
-      sortValue = me.xp
-      sqlCondition = 'u.xp > ?'
-    }
-
-    // 3. Count how many eligible players are BETTER than me (Rank = Better + 1)
-    const betterCountResult = await c.env.DB.prepare(`
-      SELECT COUNT(*) as better_count
-      FROM users u
-      JOIN user_stats s ON u.id = s.user_id
-      WHERE u.id NOT GLOB 'guest_*' AND s.games_played >= 1 AND (${sqlCondition})
-    `).bind(
-      ...(type === 'xp' ? [sortValue] : [sortValue, sortValue, me.xp])
-    ).first<{ better_count: number }>()
-
-    const rank = (betterCountResult?.better_count ?? 0) + 1
-    const winRate = me.games_played > 0 ? Math.round((me.wins / me.games_played) * 1000) / 10 : 0
-
-    return c.json({
-      id: me.id,
-      rank,
-      xp: me.xp,
-      wins: me.wins,
-      losses: me.losses,
-      games_played: me.games_played,
-      win_rate: winRate
-    })
-  } catch (err: any) {
-    console.error(`Rank query crash for user ${userId}:`, err)
-    return c.json({ 
-      error: 'Query Failure', 
-      message: err.message,
-      rank: 0, xp: 0, wins: 0, losses: 0, games_played: 0, win_rate: 0 
-    }, 500)
+  } catch (error) {
+    console.error('Rank unavailable', error)
+    return c.json({ error: 'Rank unavailable' }, 503)
   }
 })
 

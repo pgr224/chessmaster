@@ -284,7 +284,10 @@ class _GameRoomScreenState extends State<GameRoomScreen> {
             final latest = context.read<MultiplayerBloc>().state;
             if (latest.gameId == mpState.gameId &&
                 latest.status == MultiplayerStatus.gameOver &&
-                latest.gameReason == 'opponent_no_show') context.go('/lobby');
+                latest.gameReason == 'opponent_no_show') {
+              context.read<MultiplayerBloc>().add(const MpLeaveGameEvent());
+              context.go('/lobby');
+            }
           }
         });
       } else if (networkReasons.contains(mpState.gameReason)) {

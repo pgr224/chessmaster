@@ -1,0 +1,7 @@
+{
+  "worktree": {
+    "setup": [
+      "cd app && flutter build web --release"
+    ]
+  }
+}

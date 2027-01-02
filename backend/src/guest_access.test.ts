@@ -24,7 +24,7 @@ test('historical guest IDs never appear in the profile ranking view or bounty po
  const db=testDB(readFileSync(new URL('../schema/d1-schema.sql',import.meta.url),'utf8'))
  for(const id of ['guest_old','registered']){
   await db.prepare('INSERT INTO users(id,username,device_id,xp) VALUES(?,?,?,1000)').bind(id,id,id).run()
-  await db.prepare('INSERT INTO user_stats(user_id,games_played,elo_rating) VALUES(?,20,2000)').bind(id).run()
+  await db.prepare('INSERT INTO user_stats(user_id,games_played,multiplayer_games,elo_rating) VALUES(?,20,20,2000)').bind(id).run()
  }
  assert.equal(await db.prepare("SELECT id FROM unified_player_scoring WHERE id='guest_old'").first(),null)
  assert.equal((await db.prepare("SELECT rank FROM unified_player_scoring WHERE id='registered'").first<any>()).rank,1)

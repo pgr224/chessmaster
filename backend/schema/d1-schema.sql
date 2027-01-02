@@ -422,7 +422,11 @@ SELECT
     COALESCE(s.pieces_captured, 0) as pieces_captured,
     COALESCE(s.checkmates_delivered, 0) as checkmates_delivered,
     COALESCE(s.best_win_elo, 0) as best_win_elo,
-    CASE WHEN COALESCE(s.games_played,0)<1 THEN 0 ELSE RANK() OVER (ORDER BY CASE WHEN COALESCE(s.games_played,0)>=1 THEN 0 ELSE 1 END, COALESCE(s.elo_rating,0) DESC,u.xp DESC) END as rank
+    CASE WHEN COALESCE(s.multiplayer_games,0)+COALESCE(s.tournament_games,0)<1 THEN 0
+         ELSE RANK() OVER (ORDER BY
+            CASE WHEN COALESCE(s.multiplayer_games,0)+COALESCE(s.tournament_games,0)>=1 THEN 0 ELSE 1 END,
+            COALESCE(s.elo_rating,0) DESC, u.xp DESC)
+    END as rank
 FROM users u
 LEFT JOIN user_stats s ON s.user_id = u.id
 WHERE u.id NOT GLOB 'guest_*';

@@ -7,6 +7,14 @@ export interface QueuedPlayer {
   socket: WebSocket;
 }
 
+// Both the immediate search and alarm must use the same widening policy.
+function waitForGap(gap: number): number {
+  if (gap <= 50) return 0
+  if (gap <= 100) return 5000
+  if (gap <= 200) return 10000
+  return Infinity
+}
+
 export class Matchmaker {
   private queue: QueuedPlayer[] = [];
 
@@ -16,14 +24,9 @@ export class Matchmaker {
     this.queue.push(player);
   }
 
-  public remove(playerId: string): void {
-    this.queue = this.queue.filter(p => p.id !== playerId);
-  }
-
-  public findMatches(): Array<[QueuedPlayer, QueuedPlayer]> {
+  public findMatches(now = Date.now()): Array<[QueuedPlayer, QueuedPlayer]> {
     const matches: Array<[QueuedPlayer, QueuedPlayer]> = [];
-    const now = Date.now();
-    
+
     // Sort by join time
     this.queue.sort((a, b) => a.joinedAt - b.joinedAt);
 
@@ -33,18 +36,13 @@ export class Matchmaker {
       const p1 = this.queue[i];
       if (used.has(p1.id)) continue;
 
-      const waitTime = (now - p1.joinedAt) / 1000;
-      let range = 50;
-      if (waitTime > 10) range = 200;
-      else if (waitTime > 5) range = 100;
-
       for (let j = i + 1; j < this.queue.length; j++) {
         const p2 = this.queue[j];
         if (used.has(p2.id)) continue;
 
         const ratingDiff = Math.abs(p1.rating - p2.rating);
         const sameTimeControl = p1.timeControl === p2.timeControl;
-        if (ratingDiff <= range && sameTimeControl) {
+        if (sameTimeControl && now - p1.joinedAt >= waitForGap(ratingDiff)) {
           matches.push([p1, p2]);
           used.add(p1.id);
           used.add(p2.id);
@@ -59,7 +57,18 @@ export class Matchmaker {
     return matches;
   }
 
-  public getQueueCount(): number {
-    return this.queue.length;
+  // Only wake the lobby if a waiting pair can become eligible.
+  public nextCheck(): number | null {
+    let next = Infinity
+    for (let i = 0; i < this.queue.length; i++) {
+      const first = this.queue[i]
+      for (let j = i + 1; j < this.queue.length; j++) {
+        const second = this.queue[j]
+        if (first.timeControl !== second.timeControl) continue
+        const gap = Math.abs(first.rating - second.rating)
+        next = Math.min(next, first.joinedAt + waitForGap(gap))
+      }
+    }
+    return Number.isFinite(next) ? next : null
   }
 }

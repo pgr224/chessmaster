@@ -18,6 +18,7 @@ class GameOverOverlay extends StatefulWidget {
   final String? playAgainLabel;
   final bool playAgainEnabled;
   final VoidCallback onGoHome;
+  final VoidCallback? onReturnToLobby;
   final VoidCallback onShare;
   final VoidCallback? onCopyReport;
   final Puzzle? puzzle;
@@ -50,6 +51,7 @@ class GameOverOverlay extends StatefulWidget {
     this.playAgainLabel,
     this.playAgainEnabled = true,
     required this.onGoHome,
+    this.onReturnToLobby,
     required this.onShare,
     this.onCopyReport,
     this.puzzle,
@@ -277,6 +279,12 @@ class _GameOverOverlayState extends State<GameOverOverlay> {
 
                   const SizedBox(height: 8),
 
+                  if (widget.onReturnToLobby != null)
+                    TextButton.icon(
+                      onPressed: widget.onReturnToLobby,
+                      icon: const Icon(Icons.people_alt_outlined),
+                      label: const Text('Find another opponent'),
+                    ),
                   TextButton.icon(
                     onPressed: widget.onGoHome,
                     icon: const Icon(Icons.home_rounded,

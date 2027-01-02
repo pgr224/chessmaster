@@ -166,3 +166,51 @@ test('multiplayer takeback settles once and rematch requests/results survive rec
   assert.equal((await db.prepare('SELECT COUNT(*) n FROM scoring_events WHERE event_id=?').bind(`game:${id}:result`).first<any>())?.n,2)
   assert.equal((await db.prepare('SELECT COUNT(*) n FROM xp_history WHERE game_id=?').bind(id).first<any>())?.n,2)
 })
+
+test('lobby cancels cleanly, widens without new arrivals and reports settled Elo and form', {timeout: 20000}, async () => {
+  for (const [id, rating] of [['quick1',1100],['quick2',1175]] as const) {
+    await db.prepare('INSERT INTO users(id,username,device_id,xp,push_enabled) VALUES(?,?,?,100,0)').bind(id,id,id).run()
+    await db.prepare('INSERT INTO user_stats(user_id,elo_rating) VALUES(?,?)').bind(id,rating).run()
+    tokens.set(id,await sign({sub:id,username:id,exp:Math.floor(Date.now()/1000)+3600},secret,'HS256'))
+  }
+  const a = await socket('/multiplayer/lobby','quick1')
+  const b = await socket('/multiplayer/lobby','quick2')
+  a.send('FIND_MATCH',{timeControl:'1+0'})
+  await b.wait('LOBBY_UPDATE',0,s=>s.searchingPlayers===1)
+  const start = b.messages.length
+  a.send('CANCEL_FIND_MATCH')
+  await b.wait('LOBBY_UPDATE',start,s=>s.searchingPlayers===0)
+  a.send('FIND_MATCH',{timeControl:'3+2'})
+  await b.wait('LOBBY_UPDATE',start,s=>s.searchingPlayers===1)
+  b.send('FIND_MATCH',{timeControl:'3+2'})
+  const game = await a.wait('MATCH_FOUND')
+  assert.equal(game.timeControl,'3+2')
+  assert.equal((await b.wait('MATCH_FOUND')).gameId,game.gameId)
+  const {result} = await finishByResignation(game.gameId,'quick1','quick2','quick2')
+  const personal = await (await request('/api/leaderboard/rank/quick1?type=elo','quick1')).json() as any
+  assert.ok(result.eloRating > 1100)
+  assert.equal(personal.elo_rating,result.eloRating)
+  assert.equal(personal.daily_progress,1)
+  assert.deepEqual(personal.recent_form,['W'])
+  assert.equal(personal.online_wins,1)
+  const board = await (await request('/api/leaderboard?type=elo','quick1')).json() as any
+  assert.equal(board.leaderboard.find((row:any)=>row.id==='quick1').rank,personal.rank)
+  a.ws.close(); b.ws.close()
+})
+
+test('challenge cancellation is persisted and clears the recipient inbox on reconnect', {timeout: 10000}, async () => {
+  const sender = await socket('/multiplayer/lobby','alice')
+  const recipient = await socket('/multiplayer/lobby','bob')
+  const requestId = crypto.randomUUID()
+  sender.send('CHALLENGE',{opponentId:'bob',requestId,mode:'duel',variantId:'standard',timeControl:'5+0'})
+  const invite = await recipient.wait('CHALLENGE_RECEIVED')
+  assert.equal(invite.requestId,requestId)
+  sender.send('CHALLENGE_DECLINED',{requestId})
+  const cancelled = await recipient.wait('CHALLENGE_CANCELLED')
+  assert.equal(cancelled.requestId,requestId)
+  const fresh = await socket('/multiplayer/lobby','bob')
+  assert.deepEqual((await fresh.wait('PENDING_CHALLENGES_SYNC')).requests,[])
+  const row = await db.prepare('SELECT status FROM challenges WHERE id=?').bind(requestId).first<any>()
+  assert.equal(row.status,'cancelled')
+  fresh.ws.close(); sender.ws.close()
+})

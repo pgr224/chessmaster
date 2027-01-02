@@ -6,6 +6,7 @@ export type LeaderboardStatRow = {
   wins: number
   longest_streak: number
   elo_rating: number
+  online_games: number
   games_played: number
 }
 
@@ -26,8 +27,8 @@ export function getLeaderboardSortValue(
   return row.xp
 }
 
-export function isLeaderboardEligible(row: Pick<LeaderboardStatRow, 'id' | 'games_played'>): boolean {
-  return !row.id.startsWith('guest_') && row.games_played >= 1
+export function isLeaderboardEligible(row: Pick<LeaderboardStatRow, 'id' | 'games_played' | 'online_games'>, type: LeaderboardSortType): boolean {
+  return !row.id.startsWith('guest_') && (type === 'elo' ? row.online_games : row.games_played) >= 1
 }
 
 export function computeLeaderboardListRanks(
@@ -35,7 +36,7 @@ export function computeLeaderboardListRanks(
   type: LeaderboardSortType,
 ): Map<string, number> {
   const eligible = rows
-    .filter(isLeaderboardEligible)
+    .filter(row => isLeaderboardEligible(row, type))
     .slice()
     .sort((a, b) => {
       const diff = getLeaderboardSortValue(b, type) - getLeaderboardSortValue(a, type)
@@ -68,13 +69,13 @@ export function computeLeaderboardUserRank(
   type: LeaderboardSortType,
 ): number {
   const me = rows.find((row) => row.id === userId)
-  if (!me || !isLeaderboardEligible(me)) {
+  if (!me || !isLeaderboardEligible(me, type)) {
     return 0
   }
 
   const myValue = getLeaderboardSortValue(me, type)
   const betterCount = rows.filter(
-    (row) => isLeaderboardEligible(row) && (getLeaderboardSortValue(row, type) > myValue || (getLeaderboardSortValue(row,type) === myValue && row.xp > me.xp)),
+    (row) => isLeaderboardEligible(row, type) && (getLeaderboardSortValue(row, type) > myValue || (getLeaderboardSortValue(row,type) === myValue && row.xp > me.xp)),
   ).length
 
   return betterCount + 1

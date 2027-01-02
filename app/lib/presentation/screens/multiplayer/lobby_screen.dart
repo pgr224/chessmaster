@@ -7,8 +7,11 @@ import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../data/models/time_control.dart';
-import '../../../data/models/game_variant.dart';
-import '../../utils/engagement_notifier.dart';
+import 'package:dio/dio.dart';
+import '../../../core/di/injection_container.dart' as di;
+import '../../../data/models/online_standing.dart';
+import '../../widgets/online_standing_card.dart';
+import 'matchmaking_screen.dart';
 import 'package:chess_master/presentation/blocs/auth/auth_bloc.dart' as auth;
 import 'package:chess_master/presentation/blocs/multiplayer/multiplayer_bloc.dart';
 import 'package:chess_master/presentation/blocs/settings/settings_bloc.dart';
@@ -34,12 +37,9 @@ class LobbyScreen extends StatefulWidget {
 }
 
 class _LobbyScreenState extends State<LobbyScreen> {
-  // Removed local selectedTime, now managed by MultiplayerBloc
   Timer? _xpRequestsPoller;
-  final EngagementNotifier _engagement = EngagementNotifier(maxItems: 8);
-  int _lastOnlineMilestone = 0;
-  MultiplayerStatus? _lastStatus;
-  int _lastXpRequestCount = 0;
+  OnlineStanding? _player;
+  bool _rankFailed = false;
   String? _pendingAutoAcceptRequestId;
   bool _hasAttemptedAutoAccept = false;
 
@@ -48,26 +48,36 @@ class _LobbyScreenState extends State<LobbyScreen> {
     super.initState();
     final authState = context.read<auth.AuthBloc>().state;
     if (authState is auth.AuthAuthenticatedState) {
-      context.read<MultiplayerBloc>().add(MpConnectLobbyEvent(
-            authState.user.id,
-            authState.user.username,
-            rating: authState.user.stats.eloRating,
-          ));
-      context.read<MultiplayerBloc>().add(
-          const MpSetPresenceEvent(LobbyPresence.online, context: 'lobby'));
-
-      // 📲 Handle Deep-linked Invitation
-      if (widget.initialChallengeId != null) {
-        _pendingAutoAcceptRequestId = widget.initialChallengeId;
-        if (widget.autoAccept) {
-          // Delay the accept until the lobby has synchronized pending challenges.
-        } else {
-          // We can't show the dialog yet because the lobby isn't connected.
-          // The Bloc will receive the updated state soon, but we ensure
-          // the deep-link is prioritized.
-        }
+      final mp = context.read<MultiplayerBloc>();
+      if (mp.state.status == MultiplayerStatus.inGame &&
+          mp.state.gameId != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              mp.state.status == MultiplayerStatus.inGame &&
+              mp.state.gameId != null) {
+            context.go('/room/${mp.state.gameId}');
+          }
+        });
+      }
+      if (mp.state.status == MultiplayerStatus.gameOver) {
+        mp.add(const MpLeaveGameEvent());
+      }
+      mp.add(MpConnectLobbyEvent(
+        authState.user.id,
+        authState.user.username,
+        rating: authState.user.stats.eloRating,
+      ));
+      if (mp.state.status != MultiplayerStatus.matchmaking &&
+          mp.state.status != MultiplayerStatus.inGame) {
+        mp.add(
+            const MpSetPresenceEvent(LobbyPresence.online, context: 'lobby'));
       }
 
+      _pendingAutoAcceptRequestId = widget.initialChallengeId;
+      if (widget.autoAccept) {
+        _tryAutoAcceptDeepLink(mp.state);
+      }
+      _refreshRank();
       _refreshXpRequests();
       _xpRequestsPoller = Timer.periodic(
           const Duration(seconds: 20), (_) => _refreshXpRequests());
@@ -95,13 +105,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
           previous.pendingTournamentId != current.pendingTournamentId ||
           previous.incomingChallenges != current.incomingChallenges,
       listener: (context, state) {
-        _handleEngagementMilestones(state);
-
-        if (state.status == MultiplayerStatus.matchmaking) {
-          context.push('/matchmaking');
-        } else if (state.status == MultiplayerStatus.inGame &&
-            state.gameId != null) {
+        if (state.status == MultiplayerStatus.inGame && state.gameId != null) {
           context.go('/room/${state.gameId}');
+          return;
         }
 
         // Try to honor any pending auto-accept request once the lobby syncs.
@@ -137,358 +143,241 @@ class _LobbyScreenState extends State<LobbyScreen> {
                   ? SnackBarAction(
                       label: 'VIEW',
                       textColor: AppTheme.accentCyan,
-                      onPressed: () => _scrollToChallenges(),
+                      onPressed: () => _showSocialWindow(initialTab: 1),
                     )
                   : null,
               onVisible: () =>
                   context.read<MultiplayerBloc>().add(MpClearNoticeEvent()),
             ));
-          _pushEngagementNotice(
-            title: 'Lobby Update',
-            body: state.lobbyNotice!,
-            accent: AppTheme.goldPrimary,
-          );
         }
       },
-      builder: (context, state) {
-        return Scaffold(
-          backgroundColor: AppTheme.midnight,
-          appBar: AppBar(
-            backgroundColor: Colors.transparent,
-            elevation: 0,
-            leading: IconButton(
-              icon: const Icon(Icons.arrow_back_rounded,
-                  color: AppTheme.textPrimary),
-              onPressed: () {
-                context.read<MultiplayerBloc>().add(const MpSetPresenceEvent(
-                    LobbyPresence.online,
-                    context: 'app'));
-                context.pop();
-              },
-            ),
-            title: Text(
-              '🌍 Online Multiplayer',
-              style: GoogleFonts.fredoka(
-                color: AppTheme.textPrimary,
-                fontSize: 24,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            centerTitle: true,
-          ),
-          body: Container(
-            decoration:
-                const BoxDecoration(gradient: AppTheme.backgroundGradient),
-            child: SafeArea(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final isWide = constraints.maxWidth >= 980;
-                  final content = _buildMainContent(state, constraints, isWide);
+      builder: (context, state) => state.status == MultiplayerStatus.matchmaking
+          ? const MatchSearchView()
+          : _lobby(state),
+    );
+  }
 
-                  if (isWide) {
-                    return Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                              child: SingleChildScrollView(child: content)),
-                          const SizedBox(width: 20),
-                          SizedBox(
-                            width: 340,
-                            child: _buildOnlinePlayersPreview(state),
-                          ),
-                        ],
-                      ),
-                    );
-                  }
+  Future<void> _refreshRank() async {
+    final session = context.read<auth.AuthBloc>().state;
+    if (session is! auth.AuthAuthenticatedState || session.user.isGuest) return;
+    try {
+      final player = await OnlineStanding.fetch(di.sl<Dio>(), session.user.id);
+      if (!mounted) return;
+      setState(() {
+        _player = player;
+        _rankFailed = false;
+      });
+    } on Exception {
+      if (mounted) setState(() => _rankFailed = true);
+    }
+  }
 
-                  return SingleChildScrollView(
-                    padding: const EdgeInsets.all(20),
+  void _back() {
+    if (context.canPop()) {
+      context.pop();
+    } else {
+      context.go('/home');
+    }
+  }
+
+  Widget _lobby(MultiplayerState state) {
+    final pending =
+        state.incomingChallenges.where((r) => r.status == 'pending').length;
+    final ready = state.status == MultiplayerStatus.inLobby &&
+        state.connectionError == null;
+    final clock = TimeControlPreset.fromValue(state.selectedTimeControl);
+    return Scaffold(
+      backgroundColor: AppTheme.midnight,
+      appBar: AppBar(
+        leading: BackButton(onPressed: _back),
+        title: const Text('Online Battle'),
+        actions: [
+          IconButton(
+              tooltip: 'Battle requests',
+              icon: Badge.count(
+                  count: pending,
+                  isLabelVisible: pending > 0,
+                  child: const Icon(Icons.inbox_rounded)),
+              onPressed: () => _showSocialWindow(initialTab: 1)),
+          IconButton(
+              tooltip: 'Global rankings',
+              icon: const Icon(Icons.leaderboard_rounded),
+              onPressed: _openRankings),
+        ],
+      ),
+      body: Container(
+        decoration: const BoxDecoration(gradient: AppTheme.backgroundGradient),
+        child: SafeArea(
+            child: Center(
+                child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 680),
+          child: RefreshIndicator(
+              onRefresh: _refreshRank,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(16),
+                children: [
+                  if (state.connectionError != null)
+                    ListTile(
+                        title: Text(state.connectionError!),
+                        trailing: TextButton(
+                            onPressed: () => context
+                                .read<MultiplayerBloc>()
+                                .add(MpReconnectEvent()),
+                            child: const Text('Retry'))),
+                  Container(
+                    decoration: BoxDecoration(
+                        gradient: AppTheme.cardGradient,
+                        borderRadius: BorderRadius.circular(20)),
+                    padding: const EdgeInsets.all(16),
                     child: Column(
-                      children: [
-                        content,
-                        const SizedBox(height: 18),
-                        _buildOnlinePlayersPreview(state),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildLiveNotificationBar(MultiplayerState state) {
-    if (_engagement.feed.isEmpty) {
-      return const SizedBox.shrink();
-    }
-
-    final latest = _engagement.feed.first;
-    final hasMultiple = _engagement.feed.length > 1;
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: AppTheme.navyCard.withValues(alpha: 0.9),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: latest.accent.withValues(alpha: 0.3)),
-      ),
-      child: ExpansionTile(
-        tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 0),
-        visualDensity: VisualDensity.compact,
-        shape: const RoundedRectangleBorder(side: BorderSide.none),
-        collapsedShape: const RoundedRectangleBorder(side: BorderSide.none),
-        leading: Container(
-          width: 8,
-          height: 8,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: latest.accent,
-            boxShadow: [
-              BoxShadow(
-                color: latest.accent.withValues(alpha: 0.4),
-                blurRadius: 6,
-              ),
-            ],
-          ),
-        ),
-        title: Text(
-          '${latest.title}: ${latest.body}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: GoogleFonts.baloo2(
-            color: AppTheme.textPrimary,
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        trailing: hasMultiple
-            ? Text(
-                '+${_engagement.feed.length - 1} more',
-                style: GoogleFonts.fredoka(
-                  color: AppTheme.textMuted,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                ),
-              )
-            : const SizedBox.shrink(),
-        children: _engagement.feed.skip(1).map((item) {
-          return ListTile(
-            dense: true,
-            visualDensity: VisualDensity.compact,
-            leading: Icon(Icons.circle, size: 6, color: item.accent),
-            title: Text(
-              '${item.title}: ${item.body}',
-              style: GoogleFonts.baloo2(
-                color: AppTheme.textSecondary,
-                fontSize: 13,
-              ),
-            ),
-          );
-        }).toList(),
-      ),
-    );
-  }
-
-  Widget _buildMainContent(
-      MultiplayerState state, BoxConstraints constraints, bool isWide) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (state.connectionError != null)
-          Card(
-              child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Row(children: [
-                    Expanded(child: Text(state.connectionError!)),
-                    TextButton(
-                        onPressed: () => context
-                            .read<MultiplayerBloc>()
-                            .add(MpReconnectEvent()),
-                        child: const Text('Retry')),
-                  ]))),
-        _buildLiveNotificationBar(state),
-        const SizedBox(height: 12),
-        _buildActiveChallenges(state),
-        const SizedBox(height: 12),
-        _buildXpBroadcasts(state),
-        const SizedBox(height: 24),
-        _buildHeroCard(state),
-        const SizedBox(height: 26),
-        Text(
-          'Select Time Control',
-          style: GoogleFonts.fredoka(
-            color: AppTheme.textPrimary,
-            fontSize: 24,
-            fontWeight: FontWeight.w700,
-          ),
-        ).animate().fadeIn().slideY(),
-        const SizedBox(height: 16),
-        _buildTimeGrid(state, constraints.maxWidth)
-            .animate()
-            .fadeIn(delay: 200.ms)
-            .slideY(),
-        const SizedBox(height: 20),
-        Text(
-          'Select Variant',
-          style: GoogleFonts.fredoka(
-            color: AppTheme.textPrimary,
-            fontSize: 24,
-            fontWeight: FontWeight.w700,
-          ),
-        ).animate().fadeIn(delay: 260.ms).slideY(),
-        const SizedBox(height: 14),
-        _buildVariantGrid(state, constraints.maxWidth)
-            .animate()
-            .fadeIn(delay: 320.ms)
-            .slideY(),
-        const SizedBox(height: 18),
-        if (!isWide) ...[
-          _buildOnlinePlayersButton(state),
-          const SizedBox(height: 16),
-        ],
-        _buildPlayButton(state).animate().fadeIn(delay: 400.ms).slideY(),
-        const SizedBox(height: 16),
-        Row(
-          children: [
-            if (isWide) ...[
-              Expanded(child: _buildOnlinePlayersButton(state)),
-              const SizedBox(width: 12),
-            ],
-            Expanded(
-              child: OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 18),
-                  side: BorderSide(
-                      color: AppTheme.goldPrimary.withValues(alpha: 0.5)),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(20)),
-                ),
-                onPressed: () {
-                  context.push('/tournament/invite');
-                },
-                icon: const Icon(Icons.emoji_events_rounded,
-                    color: AppTheme.goldPrimary),
-                label: Text(
-                  '🏆 Tournament',
-                  style: GoogleFonts.fredoka(
-                    color: AppTheme.goldPrimary,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                const Text('Ranked chess',
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 21,
+                                        color: AppTheme.textPrimary)),
+                                Text(
+                                    '${state.onlineCount} online · ${state.searchingCount} searching',
+                                    style: const TextStyle(
+                                        color: AppTheme.accentCyan)),
+                              ]),
+                          const SizedBox(height: 12),
+                          Wrap(spacing: 8, runSpacing: 4, children: [
+                            for (final value in {
+                              '1+0',
+                              '3+2',
+                              '5+0',
+                              '10+0',
+                              clock.value
+                            })
+                              ChoiceChip(
+                                label: Text(value),
+                                selected: value == clock.value,
+                                onSelected: (_) => _selectClock(value),
+                                showCheckmark: false,
+                                selectedColor: AppTheme.goldPrimary,
+                                labelStyle: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: value == clock.value
+                                        ? AppTheme.midnight
+                                        : AppTheme.textPrimary),
+                              ),
+                            ActionChip(
+                                label: const Text('More'),
+                                avatar: const Icon(Icons.tune, size: 18),
+                                onPressed: () => _allClocks(clock.value)),
+                          ]),
+                          const SizedBox(height: 8),
+                          Text(
+                              '${clock.label} · ${clock.value.split('+').first} min per side · +${clock.value.split('+').last}s per move',
+                              style: const TextStyle(
+                                  color: AppTheme.textSecondary)),
+                          const SizedBox(height: 16),
+                          FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                  backgroundColor: AppTheme.goldPrimary,
+                                  foregroundColor: AppTheme.midnight,
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 16)),
+                              onPressed: ready
+                                  ? () => context
+                                      .read<MultiplayerBloc>()
+                                      .add(MpStartMatchmakingEvent())
+                                  : null,
+                              icon: const Icon(Icons.search_rounded),
+                              label: Text(
+                                  ready
+                                      ? 'Find match · ${clock.value}'
+                                      : state.connectionError == null
+                                          ? 'Connecting…'
+                                          : 'Offline',
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 18))),
+                        ]),
                   ),
-                ),
-              ).animate().fadeIn(delay: 500.ms).slideY(),
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        _buildEngagementControls(),
-      ],
+                  const SizedBox(height: 12),
+                  Wrap(
+                      alignment: WrapAlignment.spaceEvenly,
+                      spacing: 8,
+                      children: [
+                        TextButton.icon(
+                            onPressed: () => _showSocialWindow(),
+                            icon: const Icon(Icons.people_alt_outlined),
+                            label: const Text('Players')),
+                        TextButton.icon(
+                            onPressed: () => context.push('/tournament/invite'),
+                            icon: const Icon(Icons.emoji_events_outlined),
+                            label: const Text('Tournament')),
+                      ]),
+                  const SizedBox(height: 12),
+                  _buildActiveChallenges(state),
+                  if (_rankFailed)
+                    ListTile(
+                        title: const Text('Rank unavailable'),
+                        trailing: TextButton(
+                            onPressed: _refreshRank,
+                            child: const Text('Retry')))
+                  else if (_player != null)
+                    OnlineStandingCard(
+                        player: _player!, showGoal: true, onTap: _openRankings)
+                  else
+                    const LinearProgressIndicator(),
+                  const SizedBox(height: 16),
+                  _buildOnlinePlayersPreview(state),
+                  _buildXpBroadcasts(state),
+                ],
+              )),
+        ))),
+      ),
     );
   }
 
-  void _handleEngagementMilestones(MultiplayerState state) {
-    if (_lastStatus != state.status) {
-      if (state.status == MultiplayerStatus.matchmaking) {
-        _pushEngagementNotice(
-          title: 'Matchmaking Started',
-          body: 'Searching for an opponent using ${state.selectedTimeControl}.',
-          accent: AppTheme.accentCyan,
-        );
-      } else if (_lastStatus == MultiplayerStatus.matchmaking &&
-          state.status == MultiplayerStatus.inLobby) {
-        _pushEngagementNotice(
-          title: 'Matchmaking Stopped',
-          body: 'You are back in the lobby queue screen.',
-          accent: AppTheme.textMuted,
-        );
-      }
-      _lastStatus = state.status;
-    }
-
-    final onlineMilestone = _onlineMilestone(state.onlineCount);
-    if (onlineMilestone > 0 && onlineMilestone > _lastOnlineMilestone) {
-      _lastOnlineMilestone = onlineMilestone;
-      _pushEngagementNotice(
-        title: 'Lobby Milestone',
-        body: '$onlineMilestone players are online right now.',
-        accent: AppTheme.accentGreen,
-      );
-    }
-
-    if (state.xpBroadcastRequests.length > _lastXpRequestCount) {
-      _pushEngagementNotice(
-        title: 'Community Alert',
-        body: 'New XP help request received in the lobby.',
-        accent: AppTheme.accentOrange,
-      );
-    }
-    _lastXpRequestCount = state.xpBroadcastRequests.length;
+  Future<void> _openRankings() async {
+    await context.push('/leaderboard');
+    if (mounted) await _refreshRank();
   }
 
-  int _onlineMilestone(int onlineCount) {
-    if (onlineCount >= 100) return 100;
-    if (onlineCount >= 50) return 50;
-    if (onlineCount >= 25) return 25;
-    if (onlineCount >= 10) return 10;
-    return 0;
+  void _selectClock(String value) {
+    context.read<MultiplayerBloc>().add(MpChangeSelectedTimeEvent(value));
   }
 
-  void _pushEngagementNotice({
-    required String title,
-    required String body,
-    required Color accent,
-  }) {
-    if (!mounted) return;
-
-    _engagement.push(
+  Future<void> _allClocks(String current) async {
+    final choice = await showModalBottomSheet<String>(
       context: context,
-      globalNotificationsEnabled:
-          context.read<SettingsBloc>().state.notificationsEnabled,
-      title: title,
-      body: body,
-      accent: accent,
+      showDragHandle: true,
+      isScrollControlled: true,
+      backgroundColor: AppTheme.navyCard,
+      builder: (context) => SafeArea(
+          child: FractionallySizedBox(
+              heightFactor: .75,
+              child: ListView(
+                children: [
+                  const ListTile(
+                      title: Text('Time control',
+                          style: TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 20))),
+                  for (final clock in TimeControlPreset.all
+                      .where((c) => onlineClocks.contains(c.value)))
+                    ListTile(
+                        leading: Icon(clock.icon, color: clock.color),
+                        title: Text('${clock.label} · ${clock.value}'),
+                        subtitle: Text(clock.description),
+                        trailing: current == clock.value
+                            ? const Icon(Icons.check,
+                                color: AppTheme.goldPrimary)
+                            : null,
+                        onTap: () => Navigator.pop(context, clock.value)),
+                ],
+              ))),
     );
-
-    setState(() {});
-  }
-
-  Widget _buildEngagementControls() {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        gradient: AppTheme.cardGradient,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              'Notifications',
-              style: GoogleFonts.fredoka(
-                color: AppTheme.textPrimary,
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-          Switch(
-            value: _engagement.notifyEnabled,
-            activeThumbColor: AppTheme.accentGreen,
-            onChanged: (value) {
-              setState(() {
-                _engagement.setNotifyEnabled(value);
-              });
-            },
-          ),
-        ],
-      ),
-    );
+    if (mounted && choice != null) _selectClock(choice);
   }
 
   Widget _buildXpBroadcasts(MultiplayerState state) {
@@ -624,296 +513,6 @@ class _LobbyScreenState extends State<LobbyScreen> {
     );
   }
 
-  Widget _buildHeroCard(MultiplayerState state) {
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        gradient: AppTheme.rainbowGradient,
-        borderRadius: BorderRadius.circular(28),
-        boxShadow: [
-          BoxShadow(
-            color: AppTheme.goldPrimary.withValues(alpha: 0.2),
-            blurRadius: 18,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          const Icon(Icons.groups_rounded, color: AppTheme.midnight, size: 42),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Play Live With Real Opponents',
-                  style: GoogleFonts.fredoka(
-                    color: AppTheme.midnight,
-                    fontSize: 24,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Quick match, direct 1v1 challenge, or send a tournament invite from the player list.',
-                  style: GoogleFonts.baloo2(
-                    color: AppTheme.midnight.withValues(alpha: 0.9),
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTimeGrid(MultiplayerState state, double width) {
-    final timeOptions = TimeControlPreset.all;
-
-    final crossAxisCount = width < 520 ? 2 : 3;
-    final aspectRatio = width < 520 ? 2.2 : 2.0;
-
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: crossAxisCount,
-        crossAxisSpacing: 10,
-        mainAxisSpacing: 10,
-        childAspectRatio: aspectRatio,
-      ),
-      itemCount: timeOptions.length,
-      itemBuilder: (context, index) {
-        final option = timeOptions[index];
-        final isSelected = state.selectedTimeControl == option.value;
-        final accentColor = option.color;
-
-        return Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(14),
-            onTap: () => context
-                .read<MultiplayerBloc>()
-                .add(MpChangeSelectedTimeEvent(option.value)),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              decoration: BoxDecoration(
-                gradient: isSelected
-                    ? LinearGradient(
-                        colors: [
-                          accentColor.withValues(alpha: 0.15),
-                          accentColor.withValues(alpha: 0.05)
-                        ],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      )
-                    : null,
-                color:
-                    isSelected ? null : AppTheme.surface.withValues(alpha: 0.6),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: isSelected
-                      ? accentColor
-                      : AppTheme.textMuted.withValues(alpha: 0.1),
-                  width: isSelected ? 2 : 1,
-                ),
-                boxShadow: isSelected
-                    ? [
-                        BoxShadow(
-                            color: accentColor.withValues(alpha: 0.2),
-                            blurRadius: 8,
-                            offset: const Offset(0, 2))
-                      ]
-                    : null,
-              ),
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    // Icon
-                    Icon(
-                      option.icon,
-                      color: isSelected ? accentColor : AppTheme.textMuted,
-                      size: 18,
-                    ),
-                    // Time control
-                    Column(
-                      children: [
-                        Text(
-                          option.value,
-                          style: GoogleFonts.fredoka(
-                            color: isSelected
-                                ? AppTheme.textPrimary
-                                : AppTheme.textSecondary,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          option.label,
-                          style: GoogleFonts.baloo2(
-                            color:
-                                isSelected ? accentColor : AppTheme.textMuted,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                    // Info text - smaller and subtle
-                    Text(
-                      option.description,
-                      style: GoogleFonts.baloo2(
-                        color: isSelected
-                            ? AppTheme.textSecondary
-                            : AppTheme.textMuted.withValues(alpha: 0.7),
-                        fontSize: 9,
-                        fontWeight: FontWeight.w500,
-                        height: 1.2,
-                      ),
-                      textAlign: TextAlign.center,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildOnlinePlayersButton(MultiplayerState state) {
-    final pendingCount = state.incomingChallenges
-        .where((request) => request.status == 'pending')
-        .length;
-    return FilledButton.icon(
-      style: FilledButton.styleFrom(
-        padding: const EdgeInsets.symmetric(vertical: 18),
-        backgroundColor: AppTheme.accentPurple,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      ),
-      onPressed: () => _showSocialWindow(state),
-      icon: const Icon(Icons.groups_2_rounded, color: Colors.white),
-      label: Text(
-        pendingCount > 0
-            ? 'Players & Requests ($pendingCount)'
-            : 'View Online Players',
-        style: GoogleFonts.fredoka(
-          color: Colors.white,
-          fontSize: 18,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildVariantGrid(MultiplayerState state, double width) {
-    final variants = GameVariantPreset.playable;
-    final crossAxisCount = width < 520 ? 2 : 3;
-    final aspectRatio = width < 520 ? 2.0 : 2.35;
-
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: crossAxisCount,
-        crossAxisSpacing: 10,
-        mainAxisSpacing: 10,
-        childAspectRatio: aspectRatio,
-      ),
-      itemCount: variants.length,
-      itemBuilder: (context, index) {
-        final variant = variants[index];
-        final isSelected = state.selectedVariantId == variant.id;
-
-        return Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(14),
-            onTap: () => context
-                .read<MultiplayerBloc>()
-                .add(MpChangeSelectedVariantEvent(variant.id)),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 220),
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: isSelected
-                    ? variant.color.withValues(alpha: 0.14)
-                    : AppTheme.surface.withValues(alpha: 0.55),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: isSelected
-                      ? variant.color
-                      : AppTheme.textMuted.withValues(alpha: 0.15),
-                  width: isSelected ? 2 : 1,
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(variant.icon,
-                          size: 16,
-                          color:
-                              isSelected ? variant.color : AppTheme.textMuted),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          variant.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.fredoka(
-                            color: AppTheme.textPrimary,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '${variant.subtitle} • ${variant.xpMultiplier.toStringAsFixed(2)}x XP',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.baloo2(
-                      color: isSelected ? variant.color : AppTheme.textMuted,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const Spacer(),
-                  Text(
-                    variant.description,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.baloo2(
-                      color: AppTheme.textSecondary,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w500,
-                      height: 1.15,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-
   Widget _buildOnlinePlayersPreview(MultiplayerState state) {
     final previewPlayers =
         state.availablePlayers.take(3).toList(growable: false);
@@ -987,7 +586,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
             ),
           ],
           Text(
-            'Challenge a player directly or invite them to a friendly tournament room.',
+            previewPlayers.isEmpty
+                ? 'No opponents online yet. You can still start a search.'
+                : 'Tap a player to challenge them.',
             style: GoogleFonts.baloo2(
                 color: AppTheme.textSecondary,
                 fontSize: 15,
@@ -999,9 +600,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
           Align(
             alignment: Alignment.centerRight,
             child: TextButton(
-              onPressed: () => _showSocialWindow(state),
+              onPressed: () => _showSocialWindow(),
               child: Text(
-                'Open full player window',
+                'See all players',
                 style: GoogleFonts.fredoka(
                     color: AppTheme.goldPrimary, fontWeight: FontWeight.w600),
               ),
@@ -1032,7 +633,10 @@ class _LobbyScreenState extends State<LobbyScreen> {
                 backgroundColor: player.isAvailable
                     ? AppTheme.accentCyan
                     : AppTheme.textMuted,
-                child: Text(player.name.characters.first.toUpperCase(),
+                child: Text(
+                    player.name.isEmpty
+                        ? '?'
+                        : player.name.characters.first.toUpperCase(),
                     style: GoogleFonts.fredoka(color: AppTheme.midnight)),
               ),
               const SizedBox(width: 12),
@@ -1142,7 +746,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
     );
   }
 
-  Future<void> _showSocialWindow(MultiplayerState state) async {
+  Future<void> _showSocialWindow({int initialTab = 0}) async {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1150,6 +754,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
       builder: (sheetContext) {
         return DefaultTabController(
           length: 3,
+          initialIndex: initialTab,
           child: DraggableScrollableSheet(
             initialChildSize: 0.82,
             minChildSize: 0.55,
@@ -1176,11 +781,14 @@ class _LobbyScreenState extends State<LobbyScreen> {
                         ),
                       ),
                       const SizedBox(height: 16),
-                      BlocBuilder<MultiplayerBloc, MultiplayerState>(
+                      Expanded(
+                          child: BlocBuilder<MultiplayerBloc, MultiplayerState>(
                         builder: (context, liveState) {
                           return Column(
                             children: [
                               TabBar(
+                                isScrollable: true,
+                                tabAlignment: TabAlignment.start,
                                 dividerColor: Colors.transparent,
                                 indicatorColor: AppTheme.accentCyan,
                                 labelColor: AppTheme.accentCyan,
@@ -1213,7 +821,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                             ],
                           );
                         },
-                      ),
+                      )),
                     ],
                   ),
                 ),
@@ -1512,7 +1120,10 @@ class _LobbyScreenState extends State<LobbyScreen> {
                 backgroundColor: player.isAvailable
                     ? AppTheme.goldPrimary
                     : AppTheme.textMuted,
-                child: Text(player.name.characters.first.toUpperCase(),
+                child: Text(
+                    player.name.isEmpty
+                        ? '?'
+                        : player.name.characters.first.toUpperCase(),
                     style: GoogleFonts.fredoka(
                         color: AppTheme.midnight, fontSize: 20)),
               ),
@@ -1579,7 +1190,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
 
   Widget _buildChallengeRequestCard(ChallengeRequest request) {
     final isIncoming = request.isIncoming;
-    final isPending = request.status == 'pending';
+    final isPending = request.status == 'pending' || request.status == 'queued';
     final accent = isIncoming ? AppTheme.accentCyan : AppTheme.goldPrimary;
     final statusLabel = request.status == 'pending'
         ? (request.isQueued ? 'Queued' : 'Pending')
@@ -1601,7 +1212,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
               CircleAvatar(
                 backgroundColor: accent,
                 child: Text(
-                  request.playerName.characters.first.toUpperCase(),
+                  request.playerName.isEmpty
+                      ? '?'
+                      : request.playerName.characters.first.toUpperCase(),
                   style: GoogleFonts.fredoka(color: AppTheme.midnight),
                 ),
               ),
@@ -1622,32 +1235,6 @@ class _LobbyScreenState extends State<LobbyScreen> {
                             ),
                           ),
                         ),
-                        if (!isIncoming && isPending)
-                          Container(
-                            margin: const EdgeInsets.only(left: 8),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color:
-                                  AppTheme.goldPrimary.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color:
-                                    AppTheme.goldPrimary.withValues(alpha: 0.3),
-                                width: 1,
-                              ),
-                            ),
-                            child: Text(
-                              'Your pending request',
-                              style: GoogleFonts.baloo2(
-                                color: AppTheme.goldPrimary,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
                       ],
                     ),
                     const SizedBox(height: 4),
@@ -1737,7 +1324,8 @@ class _LobbyScreenState extends State<LobbyScreen> {
 
     ChallengeRequest? request;
     for (final incoming in state.incomingChallenges) {
-      if (incoming.id == _pendingAutoAcceptRequestId) {
+      if (incoming.status == 'pending' &&
+          incoming.id == _pendingAutoAcceptRequestId) {
         request = incoming;
         break;
       }
@@ -1758,7 +1346,10 @@ class _LobbyScreenState extends State<LobbyScreen> {
   }
 
   void _handleChallengeTap(OnlineLobbyUser player, ChallengeMode mode) {
-    if(mode==ChallengeMode.tournament){context.push('/tournament/invite',extra:player);return;}
+    if (mode == ChallengeMode.tournament) {
+      context.push('/tournament/invite', extra: player);
+      return;
+    }
     final multiplayerState = context.read<MultiplayerBloc>().state;
     final requestEvent = MpSendChallengeEvent(
       opponent: player,
@@ -1802,64 +1393,6 @@ class _LobbyScreenState extends State<LobbyScreen> {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildPlayButton(MultiplayerState state) {
-    final isReady = state.status == MultiplayerStatus.inLobby;
-    final selectedVariant = GameVariantPreset.fromId(state.selectedVariantId);
-    return ElevatedButton(
-      style: ElevatedButton.styleFrom(
-        padding: const EdgeInsets.symmetric(vertical: 20),
-        backgroundColor: AppTheme.goldPrimary,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-        elevation: 8,
-        shadowColor: AppTheme.goldPrimary.withValues(alpha: 0.5),
-      ),
-      onPressed: isReady
-          ? () {
-              context.read<MultiplayerBloc>().add(MpStartMatchmakingEvent());
-            }
-          : null,
-      child: isReady
-          ? Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text('Find Match',
-                    style: GoogleFonts.fredoka(
-                      color: AppTheme.midnight,
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                    )),
-                Text(
-                  '${selectedVariant.name} • ${state.selectedTimeControl}',
-                  style: GoogleFonts.baloo2(
-                    color: AppTheme.midnight.withValues(alpha: 0.8),
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
-            )
-          : Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(
-                        strokeWidth: 2, color: AppTheme.midnight)),
-                const SizedBox(width: 12),
-                Text(
-                  'Connecting...',
-                  style: GoogleFonts.fredoka(
-                    color: AppTheme.midnight,
-                    fontSize: 20,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
-            ),
     );
   }
 
@@ -2040,7 +1573,8 @@ class _LobbyScreenState extends State<LobbyScreen> {
   Widget _buildActiveChallenges(MultiplayerState state) {
     final activeRequests = [
       ...state.incomingChallenges.where((c) => c.status == 'pending'),
-      ...state.outgoingChallenges.where((c) => c.status == 'pending')
+      ...state.outgoingChallenges
+          .where((c) => c.status == 'pending' || c.status == 'queued')
     ];
     if (activeRequests.isEmpty) return const SizedBox.shrink();
 
@@ -2122,14 +1656,5 @@ class _LobbyScreenState extends State<LobbyScreen> {
         );
       }).toList(),
     ).animate().slideX(begin: -0.1).fadeIn();
-  }
-
-  void _scrollToChallenges() {
-    // In many designs we'd scroll, but here it's right at the top.
-  }
-
-  Widget _buildChallengeDialog(
-      BuildContext context, ChallengeRequest challenge) {
-    return const SizedBox.shrink(); // Replaced by banner
   }
 }

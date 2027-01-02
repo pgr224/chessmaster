@@ -14,6 +14,7 @@ extension _GameScreenOverlays on _GameScreenState {
           requested: bloc.state.rematchRequested,
           received: bloc.state.rematchReceived,
           connected: bloc.state.gameConnected,
+          rating: bloc.state.settledElo,
         ));
     final authState = context.watch<AuthBloc>().state;
     final isGuest =
@@ -52,7 +53,10 @@ extension _GameScreenOverlays on _GameScreenState {
       analysisMessage: state.analysisMessage,
       evalHistory: state.evalHistory,
       eloChange: state.eloChange,
-      currentElo: 1200, // Will be updated from user model
+      currentElo: rematch.rating ??
+          (authState is AuthAuthenticatedState
+              ? authState.user.stats.eloRating
+              : 0),
       bestMoves: state.bestMoves,
       onPlayAgain: () async {
         if (isGuest) {
@@ -74,6 +78,13 @@ extension _GameScreenOverlays on _GameScreenState {
           context.read<GameBloc>().add(GameStartEvent(widget.config));
         }
       },
+      onReturnToLobby:
+          state.mode == GameMode.multiplayer && widget.config.isOnline
+              ? () {
+                  context.read<MultiplayerBloc>().add(const MpLeaveGameEvent());
+                  context.go('/lobby');
+                }
+              : null,
       onGoHome: () {
         if (widget.config.isOnline)
           context.read<MultiplayerBloc>().add(const MpLeaveGameEvent());

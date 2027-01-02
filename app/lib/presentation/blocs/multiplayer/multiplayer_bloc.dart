@@ -273,6 +273,8 @@ class MpLeaveGameEvent extends MultiplayerEvent {
 class MpChangeSelectedTimeEvent extends MultiplayerEvent {
   final String timeControl;
   const MpChangeSelectedTimeEvent(this.timeControl);
+  @override
+  List<Object?> get props => [timeControl];
 }
 
 class MpChangeSelectedVariantEvent extends MultiplayerEvent {
@@ -369,6 +371,22 @@ class MpServerMessageEvent extends MultiplayerEvent {
 }
 
 // STATE
+// Intersection of the Flutter presets and the server's standard clocks.
+const onlineClocks = {
+  '1+0',
+  '2+1',
+  '3+0',
+  '3+2',
+  '5+0',
+  '5+3',
+  '10+0',
+  '10+5',
+  '10+10',
+  '15+0',
+  '15+10',
+  '30+0'
+};
+
 enum MultiplayerStatus { disconnected, inLobby, matchmaking, inGame, gameOver }
 
 class MultiplayerState extends Equatable {
@@ -417,6 +435,7 @@ class MultiplayerState extends Equatable {
   final bool opponentConnected;
   final Map<String, dynamic>? serverPosition;
   final int eloChange;
+  final int? settledElo;
   final bool gameConnected;
   final bool gameReconnecting;
   final bool rematchRequested;
@@ -445,7 +464,7 @@ class MultiplayerState extends Equatable {
     this.challengerTimeControl,
     this.selectedVariantId = 'standard',
     this.challengerVariantId,
-    this.selectedTimeControl = '30+0',
+    this.selectedTimeControl = '10+0',
     this.drawOfferPending = false,
     this.saveOfferPending = false,
     this.connectionError,
@@ -467,6 +486,7 @@ class MultiplayerState extends Equatable {
     this.opponentConnected = false,
     this.serverPosition,
     this.eloChange = 0,
+    this.settledElo,
     this.gameConnected = false,
     this.gameReconnecting = false,
     this.rematchRequested = false,
@@ -518,6 +538,7 @@ class MultiplayerState extends Equatable {
     bool? opponentConnected,
     Map<String, dynamic>? serverPosition,
     int? eloChange,
+    int? settledElo,
     bool? gameConnected,
     bool? gameReconnecting,
     bool? rematchRequested,
@@ -591,6 +612,7 @@ class MultiplayerState extends Equatable {
       opponentConnected:
           opponentConnected ?? (clearGame ? false : this.opponentConnected),
       serverPosition: clearGame ? null : serverPosition ?? this.serverPosition,
+      settledElo: settledElo ?? (clearGame ? null : this.settledElo),
       eloChange: eloChange ?? (clearGame ? 0 : this.eloChange),
       gameConnected: gameConnected ?? (clearGame ? false : this.gameConnected),
       gameReconnecting:
@@ -611,7 +633,11 @@ class MultiplayerState extends Equatable {
         gameReason,
         serverPosition,
         eloChange,
+        settledElo,
         status,
+        mode,
+        timeControl,
+        xpBroadcastRequests,
         onlineCount,
         searchingCount,
         availablePlayers,
@@ -655,6 +681,12 @@ class MpTimerSyncEvent extends MultiplayerEvent {
   const MpTimerSyncEvent(this.whiteTime, this.blackTime);
 }
 
+class _InboxSynced extends MultiplayerEvent {
+  final List<ChallengeRequest> incoming;
+  final List<ChallengeRequest> outgoing;
+  const _InboxSynced(this.incoming, this.outgoing);
+}
+
 // BLOC
 class MultiplayerBloc extends Bloc<MultiplayerEvent, MultiplayerState> {
   final MultiplayerService _service;
@@ -685,6 +717,10 @@ class MultiplayerBloc extends Bloc<MultiplayerEvent, MultiplayerState> {
     });
     on<MpLobbyConnectionEvent>((event, emit) {
       emit(state.copyWith(
+        status:
+            event.connected && state.status == MultiplayerStatus.disconnected
+                ? MultiplayerStatus.inLobby
+                : state.status,
         connectionError: event.connected
             ? null
             : event.retrying
@@ -855,6 +891,10 @@ class MultiplayerBloc extends Bloc<MultiplayerEvent, MultiplayerState> {
         lobbyNotice: '🏆 Tournament invite sent to ${event.opponent.name}!',
       ));
     });
+    on<_InboxSynced>((event, emit) => emit(state.copyWith(
+          incomingChallenges: event.incoming,
+          outgoingChallenges: event.outgoing,
+        )));
     on<MpIncomingChallengeReceivedEvent>((event, emit) {
       emit(state.copyWith(
         incomingChallenges: _upsertChallenge(
@@ -916,10 +956,13 @@ class MultiplayerBloc extends Bloc<MultiplayerEvent, MultiplayerState> {
         unawaited(_recordMissionProgress(state.gameId!, won));
       }
       // Receipt updates must refresh XP, without paying missions a second time.
+      if (!event.settlementPending) {
+        _authBloc.add(const AuthCheckStatusEvent(refreshFromServer: true));
+      }
       if (_gameOverHandled) {
-        if (event.xpDelta != null)
+        if (event.xpDelta != null) {
           emit(state.copyWith(xpGained: event.xpDelta));
-        if (!event.settlementPending) _authBloc.add(AuthCheckStatusEvent());
+        }
         return;
       }
       _gameOverHandled = true;
@@ -955,7 +998,6 @@ class MultiplayerBloc extends Bloc<MultiplayerEvent, MultiplayerState> {
         saveOfferPending: false,
       ));
       _service.sendPresence(LobbyPresence.online, context: 'post_game');
-      _authBloc.add(AuthCheckStatusEvent());
     });
     on<MpLobbyNoticeEvent>((event, emit) => emit(state.copyWith(
           lobbyNotice: event.message,
@@ -966,7 +1008,7 @@ class MultiplayerBloc extends Bloc<MultiplayerEvent, MultiplayerState> {
         )));
     on<MpAcceptChallengeEvent>((event, emit) {
       _service.acceptChallenge(
-        state.challengerId ?? event.challengerId,
+        event.challengerId,
         event.mode ?? state.challengerMode ?? 'duel',
         event.timeControl ?? state.challengerTimeControl ?? '10+0',
         event.variantId ?? state.challengerVariantId ?? 'standard',
@@ -1004,15 +1046,17 @@ class MultiplayerBloc extends Bloc<MultiplayerEvent, MultiplayerState> {
                 'cancelled',
               )
             : state.outgoingChallenges,
-        lobbyNotice: isOutgoing
-            ? 'Your request to ${event.challengerId} has been cancelled.'
-            : null,
+        lobbyNotice: isOutgoing ? 'Request cancelled.' : null,
         challengerId: null,
         challengerVariantId: '',
       ));
     });
-    on<MpChangeSelectedTimeEvent>((event, emit) =>
-        emit(state.copyWith(selectedTimeControl: event.timeControl)));
+    on<MpChangeSelectedTimeEvent>((event, emit) {
+      if (state.status != MultiplayerStatus.matchmaking &&
+          onlineClocks.contains(event.timeControl)) {
+        emit(state.copyWith(selectedTimeControl: event.timeControl));
+      }
+    });
     on<MpChangeSelectedVariantEvent>((event, emit) =>
         emit(state.copyWith(selectedVariantId: event.variantId)));
     on<MpClearNoticeEvent>((event, emit) => emit(state.copyWith(
@@ -1070,7 +1114,7 @@ class MultiplayerBloc extends Bloc<MultiplayerEvent, MultiplayerState> {
       final amIDonor = _myUserId != null && _myUserId == event.donorId;
 
       if (amIRecipient || amIDonor) {
-        _authBloc.add(AuthCheckStatusEvent());
+        _authBloc.add(const AuthCheckStatusEvent(refreshFromServer: true));
       }
 
       final notice = amIRecipient
@@ -1090,6 +1134,12 @@ class MultiplayerBloc extends Bloc<MultiplayerEvent, MultiplayerState> {
 
   Future<void> _onConnectLobby(
       MpConnectLobbyEvent event, Emitter<MultiplayerState> emit) async {
+    if (_myUserId == event.userId &&
+        _lobbySub != null &&
+        _service.isLobbyConnected &&
+        _service.username == event.username) {
+      return;
+    }
     _myUserId = event.userId;
     _lobbySub?.cancel();
     _lobbySub = _service.lobbyUpdates.listen((msg) {
@@ -1125,6 +1175,10 @@ class MultiplayerBloc extends Bloc<MultiplayerEvent, MultiplayerState> {
           _toInt(data['searchingPlayers']),
           list,
         ));
+      } else if (msgType == 'MATCH_FAILED') {
+        add(MpCancelMatchmakingEvent());
+        add(const MpLobbyNoticeEvent(
+            'Could not start the match. Please try again.'));
       } else if (msgType == 'MATCH_FOUND') {
         add(MpGameFoundEvent(
           data['gameId']?.toString() ?? '',
@@ -1195,10 +1249,7 @@ class MultiplayerBloc extends Bloc<MultiplayerEvent, MultiplayerState> {
             outgoing.add(cr);
           }
         }
-        emit(state.copyWith(
-          incomingChallenges: incoming,
-          outgoingChallenges: outgoing,
-        ));
+        add(_InboxSynced(incoming, outgoing));
       } else if (msgType == 'CHALLENGE_SENT') {
         final requestId = data['requestId']?.toString() ??
             _buildChallengeRequestId(data['opponentId']?.toString() ?? '');
@@ -1209,7 +1260,6 @@ class MultiplayerBloc extends Bloc<MultiplayerEvent, MultiplayerState> {
           notice: 'Challenge sent successfully.',
         ));
       } else if (msgType == 'CHALLENGE_QUEUED' ||
-          msgType == 'CHALLENGE_BUSY' ||
           msgType == 'CHALLENGE_DELIVERED_OFFLINE') {
         final requestId = data['requestId']?.toString() ??
             _buildChallengeRequestId(data['opponentId']?.toString() ?? '');
@@ -1220,7 +1270,8 @@ class MultiplayerBloc extends Bloc<MultiplayerEvent, MultiplayerState> {
           notice: data['message']?.toString() ??
               'Player is busy. Your challenge will stay queued.',
         ));
-      } else if (msgType == 'CHALLENGE_DECLINED' ||
+      } else if (msgType == 'CHALLENGE_BUSY' ||
+          msgType == 'CHALLENGE_DECLINED' ||
           msgType == 'CHALLENGE_EXPIRED' ||
           msgType == 'CHALLENGE_CANCELLED') {
         final requestId = data['requestId']?.toString() ??
@@ -1231,7 +1282,7 @@ class MultiplayerBloc extends Bloc<MultiplayerEvent, MultiplayerState> {
             );
         add(MpResolveChallengeEvent(
           requestId: requestId,
-          isIncoming: false,
+          isIncoming: state.incomingChallenges.any((r) => r.id == requestId),
           status: msgType == 'CHALLENGE_DECLINED'
               ? 'declined'
               : (msgType == 'CHALLENGE_EXPIRED' ? 'expired' : 'cancelled'),
@@ -1324,11 +1375,14 @@ class MultiplayerBloc extends Bloc<MultiplayerEvent, MultiplayerState> {
 
   void _onMatchmaking(
       MpStartMatchmakingEvent event, Emitter<MultiplayerState> emit) {
+    if (state.status != MultiplayerStatus.inLobby ||
+        !_service.isLobbyConnected) {
+      return;
+    }
     _service.findMatch(
       timeControl: state.selectedTimeControl,
       variantId: state.selectedVariantId,
     );
-    _service.sendPresence(LobbyPresence.searching, context: 'matchmaking');
     emit(state.copyWith(
       status: MultiplayerStatus.matchmaking,
       myPresence: LobbyPresence.searching,
@@ -1337,6 +1391,7 @@ class MultiplayerBloc extends Bloc<MultiplayerEvent, MultiplayerState> {
 
   void _onCancelMatchmaking(
       MpCancelMatchmakingEvent event, Emitter<MultiplayerState> emit) {
+    if (state.status != MultiplayerStatus.matchmaking) return;
     _service.cancelFindMatch();
     _service.sendPresence(LobbyPresence.online,
         context: 'matchmaking_cancelled');
@@ -1410,10 +1465,11 @@ class MultiplayerBloc extends Bloc<MultiplayerEvent, MultiplayerState> {
             _toDouble(data['whiteTime']), _toDouble(data['blackTime'])));
         break;
       case 'GAME_OVER':
-        if (data['gameId'] != null &&
-            data['gameId'].toString() != state.gameId) break;
+        if (data['gameId'] != null && data['gameId'].toString() != state.gameId)
+          break;
         emit(state.copyWith(
           eloChange: _toInt(data['eloDelta']),
+          settledElo: _toIntOrNull(data['eloRating']),
           serverPosition: data['moves'] is List ? data : null,
         ));
         add(MpGameOverEvent(data['result']?.toString() ?? 'draw',
@@ -1470,6 +1526,14 @@ class MultiplayerBloc extends Bloc<MultiplayerEvent, MultiplayerState> {
     emit(state.copyWith(
         clearGame: true,
         status: MultiplayerStatus.inGame,
+        incomingChallenges: event.requestId == null
+            ? null
+            : _markChallengeResolved(
+                state.incomingChallenges, event.requestId!, 'accepted'),
+        outgoingChallenges: event.requestId == null
+            ? null
+            : _markChallengeResolved(
+                state.outgoingChallenges, event.requestId!, 'accepted'),
         gameId: event.gameId,
         playerColor: event.color,
         opponentName: event.opponentName,

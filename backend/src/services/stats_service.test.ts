@@ -56,7 +56,7 @@ test('achievement IDs and point values match every displayed client badge',async
 test('bounty stays fixed for four hours and bonus does not multiply takeback penalties',async()=>{
  const {currentBounty}=await import('./bounty')
  const d=db();await user(d,'a',0);await user(d,'b',100)
- await d.prepare("INSERT INTO user_stats(user_id,games_played,elo_rating) VALUES('a',1,1200),('b',1,1200)").run()
+ await d.prepare("INSERT INTO user_stats(user_id,games_played,multiplayer_games,elo_rating) VALUES('a',1,1,1200),('b',1,1,1200)").run()
  const first=await currentBounty(d)
  const winner=first.target!.id==='a'?'b':'a',target=first.target!.id
  await d.prepare('UPDATE user_stats SET elo_rating=3000 WHERE user_id=?').bind(winner).run()
